@@ -1,0 +1,62 @@
+{
+  "name": "leave-tracker",
+  "version": "1.0.0",
+  "description": "Internal staff leave and availability tracker",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "next typegen && tsc --noEmit",
+    "db:migrate": "node scripts/migrate.mjs",
+    "db:seed": "node scripts/seed.mjs",
+    "test": "node --import tsx --test --test-isolation=none tests/domain.test.ts",
+    "test:e2e": "playwright test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Commcaretech/Leave-Tracker.git"
+  },
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/Commcaretech/Leave-Tracker/issues"
+  },
+  "homepage": "https://github.com/Commcaretech/Leave-Tracker#readme",
+  "dependencies": {
+    "@fullcalendar/core": "6.1.22",
+    "@fullcalendar/daygrid": "6.1.22",
+    "@fullcalendar/interaction": "6.1.22",
+    "@fullcalendar/list": "6.1.22",
+    "@fullcalendar/react": "6.1.22",
+    "@next/env": "16.5.0",
+    "better-auth": "1.7.29",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "kysely": "0.29.9",
+    "lucide-react": "1.88.0",
+    "next": "16.5.0",
+    "pg": "8.23.1",
+    "radix-ui": "1.8.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwind-merge": "3.7.3",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/node": "24.19.4",
+    "@types/pg": "8.23.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "eslint": "9.39.5",
+    "eslint-config-next": "16.5.0",
+    "tailwindcss": "4.3.5",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  }
+}

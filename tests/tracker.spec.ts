@@ -1,0 +1,192 @@
+import { test, expect, request, type APIRequestContext, type APIResponse } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { addDays, todayIn, weekStart, type Actor, type Category, type Centre, type LeaveRow, type Team } from "../src/lib/domain";
+
+const origin = "http://localhost:3319";
+const password = process.env.LEAVE_TEST_PASSWORD ?? ("Test only " + randomUUID());
+const today = todayIn("Asia/Singapore");
+const monday = weekStart(today);
+const target = addDays(monday, 9);
+const secretReason = "test private reason";
+const paths = "/api/tracker/";
+const post = (client: APIRequestContext, action: string, data: unknown) => client.post(paths + action, { data, headers: { origin } });
+const get = (client: APIRequestContext, path: string) => client.get(paths + path);
+
+async function json<T>(response: APIResponse): Promise<T> {
+  expect(response.ok(), await response.text()).toBeTruthy();
+  return response.json();
+}
+async function login(client: APIRequestContext, email: string) {
+  await json(await client.post("/api/auth/sign-in/email", { data: { email, password }, headers: { origin } }));
+}
+async function newClient() { return request.newContext({ baseURL: origin }); }
+
+test("PostgreSQL-backed setup, access, leave workflows and responsive schedules", async ({ page, browser }, testInfo) => {
+  const guest = await newClient();
+  const admin = await newClient();
+  const member = await newClient();
+  const manager = await newClient();
+  const viewer = await newClient();
+  const clients = [guest, admin, member, manager, viewer];
+  try {
+    await expect(page.goto("/setup")).resolves.toBeTruthy();
+    await expect(page.getByRole("heading", { name: "Create the first administrator" })).toBeVisible();
+    expect((await get(guest, "dashboard")).status()).toBe(401);
+    expect((await guest.post("/api/auth/sign-up/email", { data: {}, headers: { origin } })).status()).toBe(404);
+    const form = { name: "Test Administrator", email: "owner@example.test", password, confirm: password };
+    expect((await post(guest, "setup", { ...form, secret: "incorrect" })).status()).toBe(403);
+    const attempts = await Promise.all([
+      post(guest, "setup", { ...form, secret: process.env.INITIAL_SETUP_SECRET }),
+      post(guest, "setup", { ...form, secret: process.env.INITIAL_SETUP_SECRET }),
+    ]);
+    expect(attempts.map(response => response.status()).sort()).toEqual([200, 404]);
+    await page.goto("/setup");
+    await expect(page.getByText("This page could not be found.")).toBeVisible();
+    expect((await post(guest, "setup", { ...form, secret: process.env.INITIAL_SETUP_SECRET })).status()).toBe(404);
+    await login(admin, form.email);
+    const directory = await json<{ actor: Actor; today: string; centres: Centre[]; teams: Team[]; categories: Category[] }>(await get(admin, "directory"));
+    expect(directory.today).toBe(today);
+    const centre = directory.centres[0].id, team = directory.teams[0].id;
+    await json(await post(admin, "team", { name: "Support", active: true, centre_id: centre }));
+    const other = (await json<{ teams: Team[] }>(await get(admin, "directory"))).teams.find(item => item.name === "Support")!.id;
+    const staffBody = { staff_code: "", email: "", designation: "Coordinator", employment_start: "", centre_id: centre, team_id: team, active: true, schedule: null };
+    const alice = await json<{ id: string }>(await post(admin, "staff", { ...staffBody, full_name: "Alice Example" }));
+    const bob = await json<{ id: string }>(await post(admin, "staff", { ...staffBody, full_name: "Bob Example" }));
+    const charlie = await json<{ id: string }>(await post(admin, "staff", { ...staffBody, team_id: other, full_name: "Charlie Example" }));
+
+    async function createAccount(client: APIRequestContext, role: "staff" | "manager" | "viewer", staffId = "", teamIds: string[] = []) {
+      const email = role + "@example.test";
+      const result = await json<{ id: string; link: string }>(await post(admin, "user",
+        { name: role, email, role, staff_id: staffId, active: true, team_ids: teamIds }));
+      const token = new URLSearchParams(new URL(result.link).hash.slice(1)).get("token");
+      await json(await post(guest, "activate", { token, password, confirm: password }));
+      expect((await post(guest, "activate", { token, password, confirm: password })).status()).toBe(404);
+      await login(client, email);
+      return result.id;
+    }
+    const staffAccount = await createAccount(member, "staff", alice.id);
+    await createAccount(manager, "manager", "", [team]);
+    await createAccount(viewer, "viewer");
+    expect((await post(admin, "user", { id: directory.actor.id, name: form.name, email: form.email, role: "viewer", staff_id: "", active: true, team_ids: [] })).status()).toBe(409);
+    expect((await post(admin, "user", { id: directory.actor.id, name: form.name, email: form.email, role: "admin", staff_id: "", active: false, team_ids: [] })).status()).toBe(409);
+    expect((await post(manager, "staff", { ...staffBody, team_id: other, id: charlie.id, full_name: "Reassigned Example" })).status()).toBe(403);
+    expect((await post(manager, "staff", { ...staffBody, id: charlie.id, full_name: "Attempted transfer" })).status()).toBe(403);
+
+    const category = (code: string) => directory.categories.find(item => item.code === code)!.id;
+    const leave = { staff_id: alice.id, leave_type_id: category("MC"), start_date: today, end_date: today,
+      duration_type: "am", private_reason: secretReason, public_remarks: "Out in the morning" };
+    expect((await post(viewer, "leave", leave)).status()).toBe(403);
+    expect((await post(member, "leave", { ...leave, start_date: "2028-02-30", end_date: "2028-02-30" })).status()).toBe(400);
+    expect((await post(member, "leave", { ...leave, duration_type: "custom", start_time: "14:00", end_time: "12:00" })).status()).toBe(400);
+    expect((await member.post(paths + "leave", { data: leave, headers: { origin: "https://another.example" } })).status()).toBe(403);
+    const morning = await json<{ id: string }>(await post(member, "leave", leave));
+    const afternoon = await json<{ id: string }>(await post(member, "leave", { ...leave, leave_type_id: category("WFH"), duration_type: "pm", private_reason: "" }));
+    expect((await post(member, "leave", { ...leave, duration_type: "full" })).status()).toBe(409);
+    const remoteBody = { ...leave, staff_id: bob.id, leave_type_id: category("WFH"), duration_type: "full", private_reason: "" };
+    const concurrent = await Promise.all([post(manager, "leave", remoteBody), post(admin, "leave", remoteBody)]);
+    expect(concurrent.map(response => response.status()).sort()).toEqual([200, 409]);
+    const remote = await json<{ id: string }>(concurrent.find(response => response.ok())!);
+    const multiDay = await json<{ id: string }>(await post(admin, "leave", { ...leave, staff_id: charlie.id, start_date: target, end_date: addDays(target, 2),
+      duration_type: "full", leave_type_id: category("AL") }));
+    expect((await post(member, "leave", { ...remoteBody, id: remote.id })).status()).toBe(403);
+    expect((await post(manager, "leave-delete", multiDay)).status()).toBe(403);
+    expect((await post(viewer, "leave-delete", morning)).status()).toBe(403);
+    expect((await get(viewer, "settings")).status()).toBe(403);
+    expect((await get(member, "export")).status()).toBe(403);
+    expect((await get(viewer, "staff")).status()).toBe(403);
+    const detail = await json<LeaveRow>(await get(viewer, "detail?id=" + morning.id));
+    expect(detail.category).toBe("On Leave");
+    expect(detail.leave_type_id).toBe("masked");
+    expect(detail).not.toHaveProperty("private_reason");
+    const ownerDetail = await json<LeaveRow>(await get(member, "detail?id=" + morning.id));
+    expect(ownerDetail.private_reason).toBe(secretReason);
+    expect((await json<LeaveRow>(await get(manager, "detail?id=" + morning.id))).private_reason).toBe(secretReason);
+    expect((await json<LeaveRow>(await get(manager, "detail?id=" + multiDay.id))).private_reason).toBeUndefined();
+    const maskedFilter = await json<{ records: LeaveRow[] }>(await get(viewer, "calendar?start=" + today + "&end=" + today + "&category=" + category("MC")));
+    expect(maskedFilter.records).toHaveLength(0);
+    await json(await post(admin, "rule", { team_id: team, minimum: 2, maximum_away: 1, percentage: 50, active: true }));
+    const staffingDate = addDays(monday, 7);
+    const preview = await json<{ warnings: { status: string }[] }>(await post(member, "leave-preview", { ...leave, start_date: staffingDate, end_date: staffingDate }));
+    expect(preview.warnings.some(warning => warning.status === "critical")).toBeTruthy();
+    const summary = await json<{ onLeave: number; remote: number; onsite: number }>(await get(admin, "dashboard"));
+    const isWeekday = today >= monday && today <= addDays(monday, 4);
+    expect([summary.onLeave, summary.remote, summary.onsite]).toEqual(isWeekday ? [1, 2, 1] : [0, 0, 0]);
+
+    // Confirm the database records and one multi-day bar are visible in the real browser.
+    await page.goto("/login");
+    await page.getByLabel("Email address").fill(form.email);
+    await page.getByLabel("Password", { exact: true }).fill(password);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+    await expect(page.getByRole("heading", { name: "Staff away today" })).toBeVisible();
+    await expect(page.getByText(/working remotely today/)).toBeVisible();
+    await page.getByRole("link", { name: "Leave Calendar", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Leave Calendar" })).toBeVisible();
+    await expect(page.locator(".calendar-event").filter({ hasText: "Bob Example" }).first()).toBeVisible();
+    const emptyDate = addDays(today, 1);
+    if (emptyDate.slice(0, 7) !== today.slice(0, 7)) await page.getByLabel("Jump to date").fill(emptyDate);
+    await page.locator('.fc-daygrid-day[data-date="' + emptyDate + '"] .fc-daygrid-day-frame').click({ position: { x: 25, y: 65 } });
+    await expect(page.getByRole("dialog", { name: "Add leave" })).toBeVisible();
+    await expect(page.getByLabel("Start date")).toHaveValue(emptyDate);
+    await page.getByRole("combobox", { name: "Leave category", exact: true }).selectOption(category("EM"));
+    await page.getByRole("button", { name: "Review leave" }).click();
+    await expect(page.getByRole("button", { name: "Save Leave", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Save Leave", exact: true }).click();
+    await expect(page.getByText("Leave added.", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Alice Example EM", exact: true }).click();
+    await page.getByRole("button", { name: "Edit leave" }).click();
+    await page.getByRole("combobox", { name: "Leave category", exact: true }).selectOption(category("TR"));
+    await page.getByRole("button", { name: "Review leave" }).click();
+    await page.getByRole("button", { name: "Save Leave", exact: true }).click();
+    await expect(page.getByText("Leave updated.", { exact: true })).toBeVisible();
+    await page.getByLabel("Jump to date").fill(target);
+    await expect(page.locator(".calendar-event").filter({ hasText: "Charlie Example" })).toHaveCount(1);
+    if (process.env.LEAVE_CAPTURE_UI === "1") await page.screenshot({ path: testInfo.outputPath("calendar.png") });
+    await page.getByRole("combobox", { name: "View", exact: true }).selectOption("week");
+    await expect(page.locator(".fc-dayGridWeek-view")).toBeVisible();
+    await page.getByRole("combobox", { name: "View", exact: true }).selectOption("day");
+    await expect(page.locator(".calendar-event").filter({ hasText: "Charlie Example" })).toBeVisible();
+    await page.getByRole("combobox", { name: "View", exact: true }).selectOption("agenda");
+    await expect(page.locator(".fc-listWeek-view")).toBeVisible();
+    await page.getByRole("link", { name: "Staff Availability", exact: true }).click();
+    await expect(page.getByRole("table")).toBeVisible();
+    await expect(page.getByRole("button", { name: "MC AM", exact: true })).toBeVisible();
+    await page.getByRole("combobox", { name: "Period", exact: true }).selectOption("month");
+    await expect(page.getByRole("table")).toBeVisible();
+    await page.getByRole("button", { name: "Toggle appearance" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, storageState: await page.context().storageState(), isMobile: true, hasTouch: true });
+    await mobile.goto(origin + "/availability");
+    await expect(mobile.getByRole("table")).toBeVisible();
+    expect(await mobile.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
+    await mobile.getByRole("button", { name: "Open navigation" }).click();
+    await expect(mobile.getByRole("link", { name: "Leave Calendar", exact: true })).toBeVisible();
+    if (process.env.LEAVE_CAPTURE_UI === "1") await mobile.screenshot({ path: testInfo.outputPath("mobile-navigation.png") });
+    await mobile.close();
+
+    const before = await json<{ ids?: string[]; records: LeaveRow[] }>(await get(manager, "records?staff=" + bob.id));
+    expect(before.records.some(row => row.id === remote.id)).toBeTruthy();
+    const csv = await get(manager, "export?staff=" + bob.id);
+    expect(csv.ok()).toBeTruthy();
+    expect(await csv.text()).toContain("Bob Example");
+    expect(await csv.text()).not.toMatch(/Alice Example|Charlie Example|test private reason/);
+    expect(await (await get(manager, "export?staff=" + charlie.id)).text()).not.toContain("Charlie Example");
+    const pmDetails = await json<LeaveRow>(await get(member, "detail?id=" + afternoon.id));
+    const edit = { ...leave, id: afternoon.id, revision: pmDetails.revision, leave_type_id: category("TR"), duration_type: "pm", private_reason: "" };
+    await json(await post(member, "leave", edit));
+    expect((await post(member, "leave", edit)).status()).toBe(409);
+    const fresh = await json<{ records: LeaveRow[] }>(await get(member, "calendar?start=" + today + "&end=" + today));
+    expect(fresh.records.find(row => row.id === afternoon.id)?.code).toBe("TR");
+    await json(await post(manager, "leave-delete", remote));
+    const availability = await json<{ records: LeaveRow[] }>(await get(manager, "availability?start=" + today + "&end=" + today));
+    expect(availability.records.find(row => row.id === remote.id)).toBeUndefined();
+    await json(await post(admin, "staff", { ...staffBody, team_id: other, id: charlie.id, full_name: "Charlie Example", active: false }));
+    expect((await json<{ records: LeaveRow[] }>(await get(admin, "records?staff=" + charlie.id))).records[0].id).toBe(multiDay.id);
+    await json(await post(admin, "user", { id: staffAccount, name: "staff", email: "staff@example.test", role: "staff", staff_id: alice.id, active: false, team_ids: [] }));
+    expect((await get(member, "my-leave")).status()).toBe(401);
+    await page.getByRole("button", { name: "Log out" }).click();
+    await expect(page).toHaveURL(/\/login$/);
+    await login(admin, form.email);
+    expect((await json<LeaveRow>(await get(admin, "detail?id=" + multiDay.id))).full_name).toBe("Charlie Example");
+  } finally { await Promise.all(clients.map(client => client.dispose())); }
+});
