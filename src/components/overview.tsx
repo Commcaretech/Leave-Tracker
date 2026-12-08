@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { AlertTriangle, CalendarDays, CalendarOff, ChevronRight, Laptop, MapPin, UserRoundPlus, UsersRound } from "lucide-react";
+import { AlertTriangle, CalendarDays, CalendarOff, ChevronRight, Laptop, MapPin, UsersRound } from "lucide-react";
 import { emptyFilter, type DashboardData, type RecordsData, type Workspace } from "@/lib/contracts";
 import { displayDate, weekStart, addDays } from "@/lib/domain";
 import { useState } from "react";
@@ -9,7 +9,7 @@ import { Filters } from "./filters";
 import { dayCount, durationText, type LeaveActions } from "./leave";
 import { Button, CategoryBadge, Empty, ErrorMessage, Pager, StatusBadge } from "./ui";
 
-export function Dashboard({ workspace, revision, actions, addStaff }: { workspace: Workspace; revision: number; actions: LeaveActions; addStaff?: () => void }) {
+export function Dashboard({ workspace, revision, actions, manageStaff }: { workspace: Workspace; revision: number; actions: LeaveActions; manageStaff?: () => void }) {
   const result = useResource<DashboardData>("/api/tracker/dashboard", revision);
   const data = result?.data;
   const alerts = data?.shifts.filter(shift => shift.status !== "normal") ?? [];
@@ -32,7 +32,7 @@ export function Dashboard({ workspace, revision, actions, addStaff }: { workspac
       <div className="quick-actions">
         <Button asChild><Link href="/calendar"><CalendarDays size={16} /> View Calendar</Link></Button>
         <Button asChild><Link href="/availability"><UsersRound size={16} /> Staff Availability</Link></Button>
-        {addStaff && <Button onClick={addStaff}><UserRoundPlus size={16} /> Add Staff</Button>}
+        {manageStaff && <Button onClick={manageStaff}>Manage Staff</Button>}
       </div>
     </div>
     <div className="dashboard-grid">

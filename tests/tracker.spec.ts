@@ -1,7 +1,8 @@
 import { test, expect, request, type APIRequestContext, type APIResponse } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
-import { addDays, todayIn, weekStart, type Actor, type Category, type Centre, type LeaveRow, type Team } from "../src/lib/domain";
+import { Client } from "pg";
+import { addDays, todayIn, weekStart, type Actor, type Category, type Centre, type LeaveRow, type Staff, type Team } from "../src/lib/domain";
 
 const origin = "http://localhost:3319";
 const password = process.env.LEAVE_TEST_PASSWORD ?? ("Test only " + randomUUID());
@@ -71,25 +72,41 @@ test("PostgreSQL-backed setup, access, leave workflows and responsive schedules"
     await json(await post(admin, "team", { name: "Support", active: true, centre_id: centre }));
     const other = (await json<{ teams: Team[] }>(await get(admin, "directory"))).teams.find(item => item.name === "Support")!.id;
     const staffBody = { staff_code: "", email: "", designation: "Coordinator", employment_start: "", centre_id: centre, team_id: team, active: true, schedule: null };
-    const alice = await json<{ id: string }>(await post(admin, "staff", { ...staffBody, full_name: "Alice Example" }));
-    const bob = await json<{ id: string }>(await post(admin, "staff", { ...staffBody, full_name: "Bob Example" }));
-    const charlie = await json<{ id: string }>(await post(admin, "staff", { ...staffBody, team_id: other, full_name: "Charlie Example" }));
-
-    async function createAccount(client: APIRequestContext, role: "staff" | "manager" | "viewer", staffId = "", teamIds: string[] = []) {
-      const email = role + "@example.test";
-      const result = await json<{ id: string }>(await post(admin, "user",
-        { name: role, email, role, staff_id: staffId, active: true, team_ids: teamIds }));
+    expect((await post(admin, "staff", { ...staffBody, full_name: "Duplicate entry" })).status()).toBe(400);
+    async function createUser(name: string, email: string, role = "staff", teamIds: string[] = []) {
+      const result = await json<{ id: string }>(await post(admin, "user", { name, email, role, active: true, team_ids: teamIds }));
       expect(result).not.toHaveProperty("link");
+      return result.id;
+    }
+    const staffAccount = await createUser("Alice Example", "staff@example.test");
+    const bobAccount = await createUser("Bob Example", "bob@example.test");
+    const charlieAccount = await createUser("Charlie Example", "charlie@example.test");
+    const assign = (user_id: string, team_id = team) => post(admin, "staff-assign", { user_id, team_id, centre_id: centre });
+    const alice = await json<{ id: string }>(await assign(staffAccount));
+    // Simulate a staff record that predates account-based assignments.
+    const fixtureDb = new Client({ connectionString: process.env.TEST_DATABASE_URL });
+    await fixtureDb.connect();
+    const bob = await fixtureDb.query<{ id: string }>(
+      "INSERT INTO staff (full_name, email, team_id, centre_id) VALUES ($1, $2, $3, $4) RETURNING id",
+      ["Bob Example", "bob@example.test", team, centre],
+    ).then(result => result.rows[0]).finally(() => fixtureDb.end());
+    const charlie = await json<{ id: string }>(await assign(charlieAccount, other));
+    expect((await assign(staffAccount)).status()).toBe(409);
+
+    async function setPasswordAndLogin(client: APIRequestContext, email: string) {
       expect(await json(await post(guest, "password-reset-request", { email }))).toEqual({ ok: true });
       const code = await codeFor(email);
       await json(await post(guest, "password-reset", { email, code, password, confirm: password }));
       expect((await post(guest, "password-reset", { email, code, password, confirm: password })).status()).toBe(400);
       await login(client, email);
-      return result.id;
     }
-    const staffAccount = await createAccount(member, "staff", alice.id);
-    await createAccount(manager, "manager", "", [team]);
-    await createAccount(viewer, "viewer");
+    await createUser("Manager", "manager@example.test", "manager", [team]);
+    await createUser("Viewer", "viewer@example.test", "viewer");
+    await setPasswordAndLogin(member, "staff@example.test");
+    await setPasswordAndLogin(manager, "manager@example.test");
+    await setPasswordAndLogin(viewer, "viewer@example.test");
+    expect((await post(manager, "staff-centre", { name: "Restricted centre" })).status()).toBe(403);
+    expect((await post(manager, "staff-assign", { user_id: charlieAccount, centre_id: centre, team_id: team })).status()).toBe(403);
     expect(await json(await post(guest, "password-reset-request", { email: "unknown@example.test" }))).toEqual({ ok: true });
     expect((await messages()).map(item => item.to[0]).sort()).toEqual(["manager@example.test", "staff@example.test", "viewer@example.test"]);
     expect((await post(admin, "user", { id: directory.actor.id, name: form.name, email: form.email, role: "viewer", staff_id: "", active: true, team_ids: [] })).status()).toBe(409);
@@ -111,6 +128,9 @@ test("PostgreSQL-backed setup, access, leave workflows and responsive schedules"
     const concurrent = await Promise.all([post(manager, "leave", remoteBody), post(admin, "leave", remoteBody)]);
     expect(concurrent.map(response => response.status()).sort()).toEqual([200, 409]);
     const remote = await json<{ id: string }>(concurrent.find(response => response.ok())!);
+    expect((await assign(bobAccount)).status()).toBe(409);
+    expect(await json(await post(admin, "staff-assign", { user_id: bobAccount, staff_id: bob.id }))).toEqual(bob);
+    expect((await json<LeaveRow>(await get(admin, "detail?id=" + remote.id))).staff_id).toBe(bob.id);
     const multiDay = await json<{ id: string }>(await post(admin, "leave", { ...leave, staff_id: charlie.id, start_date: target, end_date: addDays(target, 2),
       duration_type: "full", leave_type_id: category("AL") }));
     expect((await post(member, "leave", { ...remoteBody, id: remote.id })).status()).toBe(403);
@@ -154,6 +174,20 @@ test("PostgreSQL-backed setup, access, leave workflows and responsive schedules"
     await page.getByRole("button", { name: "Save changes" }).click();
     await expect(page.getByRole("row").filter({ hasText: newAddress })).toContainText("Password not set");
     expect((await messages()).some(item => item.to.includes(newAddress))).toBe(false);
+    await page.getByRole("link", { name: "Staff Management", exact: true }).click();
+    await page.getByRole("button", { name: "Add Centre", exact: true }).click();
+    await page.getByLabel("Centre name").fill("North Centre");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(page.getByRole("status").getByText("Centre added.")).toBeVisible();
+    await page.getByRole("button", { name: "Assign User", exact: true }).click();
+    await page.getByLabel("User account").selectOption({ label: "new.colleague · " + newAddress });
+    const assignment = page.getByRole("dialog", { name: "Assign User" });
+    await assignment.getByRole("combobox", { name: "Centre", exact: true }).selectOption({ label: "North Centre" });
+    await expect(assignment.getByRole("combobox", { name: "Team", exact: true }).locator("option:checked")).toHaveText("General");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(page.getByRole("row").filter({ hasText: newAddress })).toContainText("North Centre");
+    await page.getByRole("link", { name: "User Management", exact: true }).click();
+    await expect(page.getByRole("row").filter({ hasText: newAddress })).toContainText("North Centre");
     const firstLogin = await browser.newPage();
     try {
       await firstLogin.goto(origin + "/login");
@@ -169,6 +203,7 @@ test("PostgreSQL-backed setup, access, leave workflows and responsive schedules"
       await firstLogin.getByLabel("Password", { exact: true }).fill(password);
       await firstLogin.getByRole("button", { name: "Sign in", exact: true }).click();
       await expect(firstLogin).toHaveURL(/\/dashboard$/);
+      await expect(firstLogin.getByRole("button", { name: "Add Leave" })).toBeVisible();
     } finally { await firstLogin.close(); }
     await page.getByRole("link", { name: "Leave Calendar", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Leave Calendar" })).toBeVisible();
@@ -232,7 +267,9 @@ test("PostgreSQL-backed setup, access, leave workflows and responsive schedules"
     expect(availability.records.find(row => row.id === remote.id)).toBeUndefined();
     await json(await post(admin, "staff", { ...staffBody, team_id: other, id: charlie.id, full_name: "Charlie Example", active: false }));
     expect((await json<{ records: LeaveRow[] }>(await get(admin, "records?staff=" + charlie.id))).records[0].id).toBe(multiDay.id);
-    await json(await post(admin, "user", { id: staffAccount, name: "staff", email: "staff@example.test", role: "staff", staff_id: alice.id, active: false, team_ids: [] }));
+    await json(await post(admin, "user", { id: staffAccount, name: "Alice Renamed", email: "staff@example.test", role: "staff", active: false, team_ids: [] }));
+    const staffDirectory = await json<{ staff: Staff[] }>(await get(admin, "staff"));
+    expect(staffDirectory.staff.find(record => record.id === alice.id)?.full_name).toBe("Alice Renamed");
     expect((await get(member, "my-leave")).status()).toBe(401);
     await page.getByRole("button", { name: "Log out" }).click();
     await expect(page).toHaveURL(/\/login$/);

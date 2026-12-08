@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { CalendarDays, CalendarRange, ChevronDown, ClipboardList, Clock3, LayoutDashboard, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Settings as SettingsIcon, Shield, Sun, UsersRound, X } from "lucide-react";
 import type { PageName, UsersData, Workspace } from "@/lib/contracts";
 import { canEditLeave, displayDate, roleLabels, shortDay, type AccountRow, type Staff } from "@/lib/domain";
-import { EditForm, StaffEditor, StaffPage, UserEditor, UsersPage } from "./admin";
+import { EditForm, StaffAssignmentEditor, StaffCentreEditor, StaffEditor, StaffPage, UserEditor, UsersPage } from "./admin";
 import { navigateAfterAuth, request, tracker, useResource } from "./client";
 import { LeaveDetail, LeaveForm, type LeaveSelection } from "./leave";
 import { Dashboard, Records } from "./overview";
@@ -17,13 +17,14 @@ const navigation = [
   { key: "availability", title: "Staff Availability", description: "Compare schedules and on-site coverage by team and date.", icon: CalendarRange, group: "Workspace" },
   { key: "my-leave", title: "My Leave", description: "View and manage the leave and out-of-office time linked to your profile.", icon: Clock3, group: "Workspace" },
   { key: "records", title: "Leave Records", description: "Search, review and export scheduled and historical leave.", icon: ClipboardList, group: "Management" },
-  { key: "staff", title: "Staff Management", description: "Maintain staff profiles, team assignments and working schedules.", icon: UsersRound, group: "Management" },
+  { key: "staff", title: "Staff Management", description: "Manage centres, staff assignments and working schedules.", icon: UsersRound, group: "Management" },
   { key: "users", title: "User Management", description: "Manage login accounts, roles and team access.", icon: Shield, group: "Management" },
   { key: "settings", title: "Settings", description: "Configure the organisation, calendar, categories and staffing rules.", icon: SettingsIcon, group: "Management" },
 ] as const;
 
-type Dialog = { kind: "leave"; selection: LeaveSelection } | { kind: "detail"; id: string } | { kind: "staff"; member?: Staff }
-  | { kind: "account"; account?: AccountRow; member?: Staff } | { kind: "profile" } | { kind: "password" };
+type Dialog = { kind: "leave"; selection: LeaveSelection } | { kind: "detail"; id: string } | { kind: "staff"; member: Staff }
+  | { kind: "staff-centre" } | { kind: "staff-assign"; member?: Staff }
+  | { kind: "account"; account?: AccountRow } | { kind: "profile" } | { kind: "password" };
 
 export function WorkspaceApp({ page: initialPage, initial }: { page: PageName; initial: Workspace }) {
   // Tab switching is client-side: the server route still owns the initial
@@ -55,7 +56,7 @@ export function WorkspaceApp({ page: initialPage, initial }: { page: PageName; i
   const admin = actor.role === "admin";
   const manager = admin || actor.role === "manager";
   const info = navigation.find(item => item.key === page)!;
-  const users = useResource<UsersData>(dialog?.kind === "account" ? "/api/tracker/users" : null, revision);
+  const users = useResource<UsersData>(dialog?.kind === "staff-assign" ? "/api/tracker/users" : null, revision);
   const available = (key: PageName) => key === "users" || key === "settings" ? admin
     : key === "staff" || key === "records" ? manager : key === "my-leave" ? actor.role !== "viewer" : true;
   // Browser back / forward: pushState entries created by switchPage fire
@@ -143,12 +144,13 @@ export function WorkspaceApp({ page: initialPage, initial }: { page: PageName; i
       <main className="main-content" id="workspace-content">
         <div className="page-heading"><h1>{info.title}</h1><p>{info.description}</p></div>
         <ErrorMessage message={logoutError || refreshed?.error || ""} />
-        {page === "dashboard" && <Dashboard workspace={workspace} revision={revision} actions={actions} addStaff={manager ? () => setDialog({ kind: "staff" }) : undefined} />}
+        {page === "dashboard" && <Dashboard workspace={workspace} revision={revision} actions={actions} manageStaff={manager ? () => switchPage("staff") : undefined} />}
         {page === "calendar" && <CalendarPage workspace={workspace} revision={revision} actions={actions} />}
         {page === "availability" && <AvailabilityPage workspace={workspace} revision={revision} actions={actions} />}
         {(page === "my-leave" || page === "records") && <Records workspace={workspace} revision={revision} actions={actions} personal={page === "my-leave"} />}
-        {page === "staff" && <StaffPage workspace={workspace} revision={revision} onAdd={() => setDialog({ kind: "staff" })}
-          onEdit={member => setDialog({ kind: "staff", member })} onLink={admin ? member => setDialog({ kind: "account", member }) : undefined} />}
+        {page === "staff" && <StaffPage workspace={workspace} revision={revision} onEdit={member => setDialog({ kind: "staff", member })}
+          onCentre={admin ? () => setDialog({ kind: "staff-centre" }) : undefined}
+          onAssign={admin ? member => setDialog({ kind: "staff-assign", member }) : undefined} />}
         {page === "users" && <UsersPage workspace={workspace} revision={revision} onEdit={draft => setDialog({ kind: "account", ...draft })} />}
         {page === "settings" && <SettingsPage workspace={workspace} revision={revision} onSaved={saved} />}
       </main>
@@ -157,8 +159,11 @@ export function WorkspaceApp({ page: initialPage, initial }: { page: PageName; i
     {dialog?.kind === "leave" && <LeaveForm workspace={workspace} selection={dialog.selection} onClose={close} onSaved={saved} />}
     {dialog?.kind === "detail" && <LeaveDetail id={dialog.id} workspace={workspace} onClose={close} onEdit={record => actions.add({ record })} onDeleted={saved} />}
     {dialog?.kind === "staff" && <StaffEditor workspace={workspace} member={dialog.member} onClose={close} onSaved={saved} />}
-    {dialog?.kind === "account" && (users?.data ? <UserEditor workspace={workspace} people={users.data.staff} draft={dialog} onClose={close} onSaved={saved} />
-      : <Modal title="Account editor" description="Loading linked staff profiles." onClose={close}><ErrorMessage message={users?.error ?? ""} /></Modal>)}
+    {dialog?.kind === "staff-centre" && <StaffCentreEditor onClose={close} onSaved={saved} />}
+    {dialog?.kind === "staff-assign" && (users?.data
+      ? <StaffAssignmentEditor workspace={workspace} accounts={users.data.accounts} member={dialog.member} onClose={close} onSaved={saved} />
+      : <Modal title="User assignment" description={users?.error ? "" : "Loading user accounts…"} onClose={close}><ErrorMessage message={users?.error ?? ""} /></Modal>)}
+    {dialog?.kind === "account" && <UserEditor workspace={workspace} account={dialog.account} onClose={close} onSaved={saved} />}
     {dialog?.kind === "profile" && <Modal title="Your profile" description={roleLabels[actor.role]} onClose={close}>
       <dl className="detail-grid"><div><dt>Name</dt><dd>{actor.name}</dd></div><div><dt>Email</dt><dd>{actor.email}</dd></div></dl>
       <div className="modal-actions"><Button onClick={close}>Close</Button>

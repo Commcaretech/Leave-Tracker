@@ -90,10 +90,13 @@ const staffForm = z.object({
   centre_id: id, team_id: id, active: z.boolean(), schedule: workSchedule.nullable(),
 });
 
-async function saveStaff(database: Database, actor: Actor, input: unknown) {
+async function saveStaff(database: Database, actor: Actor, input: unknown, fromAccount = false) {
   const form = staffForm.parse(input);
+  if (!form.id && !fromAccount) throw new RequestError("Assign an existing user from Staff Management to add them to the schedule.");
   if (!canManageStaff(actor, form.team_id)) throw new RequestError("You cannot manage staff for this team.", 403);
-  const previous = form.id ? (await sql<{ team_id: string; centre_id: string; active: boolean }>`SELECT team_id, centre_id, active FROM staff WHERE id = ${form.id}`.execute(database)).rows[0] : undefined;
+  const previous = form.id ? (await sql<{ team_id: string; active: boolean; linked: boolean }>`
+    SELECT team_id, active, EXISTS (SELECT 1 FROM users WHERE staff_id = staff.id) AS linked
+    FROM staff WHERE id = ${form.id}`.execute(database)).rows[0] : undefined;
   if (form.id && !previous) throw new RequestError("Staff profile unavailable.", 404);
   if (previous && !canManageStaff(actor, previous.team_id)) throw new RequestError("You cannot change this staff profile.", 403);
   const team = await sql<{ active: boolean }>`SELECT t.active AND c.active AS active FROM teams t JOIN centres c ON c.id = t.centre_id
@@ -103,7 +106,8 @@ async function saveStaff(database: Database, actor: Actor, input: unknown) {
   const staffId = form.id ?? randomUUID();
   const schedule = form.schedule ? JSON.stringify(form.schedule) : null;
   if (form.id) {
-    await sql`UPDATE staff SET full_name = ${form.full_name}, staff_code = ${form.staff_code}, email = ${form.email},
+    await sql`UPDATE staff SET full_name = CASE WHEN ${previous!.linked} THEN full_name ELSE ${form.full_name} END,
+      staff_code = ${form.staff_code}, email = CASE WHEN ${previous!.linked} THEN email ELSE ${form.email} END,
       designation = ${form.designation}, employment_start = ${form.employment_start}, team_id = ${form.team_id},
       centre_id = ${form.centre_id}, active = ${form.active}, schedule = ${schedule}::jsonb, updated_at = now()
       WHERE id = ${staffId}`.execute(database);
@@ -118,7 +122,7 @@ async function saveStaff(database: Database, actor: Actor, input: unknown) {
 
 const accountForm = z.object({
   id: entityId, name: z.string().trim().max(120).default(""), email, role: z.enum(roles),
-  staff_id: z.union([id, z.literal("")]).transform(value => value || null),
+  staff_id: z.union([id, z.literal("")]).transform(value => value || null).optional(),
   active: z.boolean(), team_ids: z.array(id).max(100),
 }).refine(value => value.role !== "manager" || value.team_ids.length > 0, "Assign at least one team to a manager.");
 
@@ -129,25 +133,31 @@ async function saveUser(database: Database, actor: Actor, input: unknown) {
     SELECT name, role, active, email, staff_id FROM users WHERE id = ${userId}`.execute(database)).rows[0] : null;
   if (form.id && !old) throw new RequestError("Account unavailable.", 404);
   const accountName = form.name || old?.name || form.email.split("@")[0].slice(0, 120);
+  const staffId = form.staff_id === undefined ? old?.staff_id ?? null : form.staff_id;
   if (old?.role === "admin" && old.active && (!form.active || form.role !== "admin")) {
     const count = await sql<{ count: number }>`SELECT count(*)::int AS count FROM users WHERE role = 'admin' AND active
       AND id <> ${userId} AND EXISTS (SELECT 1 FROM account WHERE "userId" = users.id AND "providerId" = 'credential')`.execute(database);
     if (!count.rows[0].count) throw new RequestError("At least one active administrator with a password is required.", 409);
   }
-  if (form.staff_id && !(await sql`SELECT 1 FROM staff WHERE id = ${form.staff_id}`.execute(database)).rows.length) throw new RequestError("Select an existing staff profile.");
+  if (staffId && !(await sql`SELECT 1 FROM staff WHERE id = ${staffId}`.execute(database)).rows.length) throw new RequestError("Select an existing staff profile.");
   const teams = form.role === "manager" ? [...new Set(form.team_ids)] : [];
   const matched = await sql`SELECT id FROM teams WHERE id = ANY(${teams}::uuid[])`.execute(database);
   if (matched.rows.length !== teams.length) throw new RequestError("Select existing teams.");
   if (old) {
     await sql`UPDATE users SET name = ${accountName}, email = ${form.email}, "emailVerified" = "emailVerified" AND email = ${form.email}, role = ${form.role}, active = ${form.active},
-      staff_id = ${form.staff_id}, "updatedAt" = now() WHERE id = ${userId}`.execute(database);
-    if (!form.active || old.role !== form.role || old.staff_id !== form.staff_id || old.email !== form.email) {
+      staff_id = ${staffId}, "updatedAt" = now() WHERE id = ${userId}`.execute(database);
+    if (staffId && old.staff_id === staffId && (old.name !== accountName || old.email !== form.email)) {
+      await sql`UPDATE staff SET full_name = CASE WHEN ${old.name !== accountName} THEN ${accountName} ELSE full_name END,
+        email = CASE WHEN ${old.email !== form.email} THEN ${form.email} ELSE email END,
+        updated_at = now() WHERE id = ${staffId}`.execute(database);
+    }
+    if (!form.active || old.role !== form.role || old.staff_id !== staffId || old.email !== form.email) {
       await sql`DELETE FROM "session" WHERE "userId" = ${userId}`.execute(database);
     }
     if (!form.active || old.email !== form.email) await sql`DELETE FROM password_reset_codes WHERE user_id = ${userId}`.execute(database);
   } else {
     await sql`INSERT INTO users (id, name, email, role, active, staff_id) VALUES
-      (${userId}, ${accountName}, ${form.email}, ${form.role}, ${form.active}, ${form.staff_id})`.execute(database);
+      (${userId}, ${accountName}, ${form.email}, ${form.role}, ${form.active}, ${staffId})`.execute(database);
   }
   await sql`DELETE FROM manager_team_assignments WHERE user_id = ${userId}`.execute(database);
   await sql`INSERT INTO manager_team_assignments (user_id, team_id) SELECT ${userId}, unnest(${teams}::uuid[])`.execute(database);
@@ -155,6 +165,37 @@ async function saveUser(database: Database, actor: Actor, input: unknown) {
     role: form.role, active: form.active, "assigned teams": teams.length,
   });
   return { id: userId };
+}
+
+async function assignStaff(database: Database, actor: Actor, input: unknown) {
+  const form = z.union([
+    z.object({ user_id: id, staff_id: id }).strict(),
+    z.object({ user_id: id, centre_id: id, team_id: id }).strict(),
+  ]).parse(input);
+  const { rows: [account] } = await sql<{ name: string; email: string; staff_id: string | null; active: boolean }>`
+    SELECT name, email, staff_id, active FROM users WHERE id = ${form.user_id}`.execute(database);
+  if (!account?.active) throw new RequestError("Select an enabled user account.");
+  if (account.staff_id) throw new RequestError("This user already has a staff assignment. Edit it in the staff directory.", 409);
+
+  let staffId: string;
+  if ("staff_id" in form) {
+    const { rows } = await sql`SELECT 1 FROM staff WHERE id = ${form.staff_id}`.execute(database);
+    if (!rows.length) throw new RequestError("Staff assignment unavailable.", 404);
+    if ((await sql`SELECT 1 FROM users WHERE staff_id = ${form.staff_id}`.execute(database)).rows.length) {
+      throw new RequestError("This staff assignment is already linked to a user.", 409);
+    }
+    staffId = form.staff_id;
+  } else {
+    if ((await sql`SELECT 1 FROM staff WHERE lower(email) = ${account.email} LIMIT 1`.execute(database)).rows.length) {
+      throw new RequestError("A staff record already uses this email. Find it in the directory and choose Link User.", 409);
+    }
+    ({ id: staffId } = await saveStaff(database, actor, {
+      ...form, full_name: account.name, email: account.email, active: true, employment_start: "", schedule: null,
+    }, true));
+  }
+  await sql`UPDATE users SET staff_id = ${staffId}, "updatedAt" = now() WHERE id = ${form.user_id}`.execute(database);
+  await audit(database, actor.id, "assigned_staff", "user", form.user_id, { staff_id: staffId });
+  return { id: staffId };
 }
 
 const named = z.object({ id: entityId, name, active: z.boolean() });
@@ -169,6 +210,7 @@ async function saveCentre(database: Database, actor: Actor, input: unknown) {
     : await sql`INSERT INTO centres (id, name, active) VALUES (${key}, ${form.name}, ${form.active}) RETURNING id`.execute(database);
   if (!result.rows.length) throw new RequestError("Centre unavailable.", 404);
   await audit(database, actor.id, form.id ? "updated" : "created", "centre", key);
+  return { id: key };
 }
 
 async function saveTeam(database: Database, actor: Actor, input: unknown) {
@@ -241,6 +283,13 @@ export async function mutate(database: Database, actor: Actor, action: string, i
   requireAdmin(actor);
   switch (action) {
     case "user": return saveUser(database, actor, input);
+    case "staff-assign": return assignStaff(database, actor, input);
+    case "staff-centre": {
+      const { name: centreName } = z.object({ name }).parse(input);
+      const centre = await saveCentre(database, actor, { name: centreName, active: true });
+      await saveTeam(database, actor, { name: "General", centre_id: centre.id, active: true });
+      return centre;
+    }
     case "centre": return saveCentre(database, actor, input);
     case "team": return saveTeam(database, actor, input);
     case "category": return saveCategory(database, actor, input);

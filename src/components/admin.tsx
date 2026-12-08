@@ -1,6 +1,6 @@
 "use client";
 import { useState, type FormEvent, type ReactNode } from "react";
-import { Pencil, Plus, UserRoundPlus } from "lucide-react";
+import { Building2, Pencil, Plus, UserRoundPlus } from "lucide-react";
 import { emptyFilter, type StaffData, type UsersData, type Workspace } from "@/lib/contracts";
 import { canManageStaff, roleLabels, roles, todayIn, displayDate, type AccountRow, type Schedule, type Staff } from "@/lib/domain";
 import { filterQuery, tracker, useResource } from "./client";
@@ -55,23 +55,25 @@ export function WorkingHours({ schedule }: { schedule: Schedule }) {
 }
 export const readSchedule = (fields: FormData): Schedule => ({ days: fields.getAll("days").map(Number), start: inputValue(fields, "workStart"), end: inputValue(fields, "workEnd") });
 
-export function StaffEditor({ workspace, member, onClose, onSaved }: { workspace: Workspace; member?: Staff; onClose: () => void; onSaved: (message: string) => void }) {
+export function StaffEditor({ workspace, member, onClose, onSaved }: { workspace: Workspace; member: Staff; onClose: () => void; onSaved: (message: string) => void }) {
   const allowedTeams = workspace.teams.filter(team => (team.active || team.id === member?.team_id) && canManageStaff(workspace.actor, team.id));
   const centres = workspace.centres.filter(centre => allowedTeams.some(team => team.centre_id === centre.id));
   const [centre, setCentre] = useState(member?.centre_id ?? centres[0]?.id ?? "");
   const [custom, setCustom] = useState(!!member?.schedule);
   const teams = allowedTeams.filter(team => team.centre_id === centre);
-  return <EditForm title={member ? "Edit staff profile" : "Add staff"} description="Staff can appear in schedules without a login account." onClose={onClose}
-    onSaved={() => onSaved(member ? "Staff profile updated." : "Staff profile added.")}
+  return <EditForm title="Edit staff assignment" description={member.account_status
+    ? "Change the centre, team or working schedule. Change the account name and login email in User Management."
+    : "Update this existing staff record and its placement on the schedule."} onClose={onClose}
+    onSaved={() => onSaved("Staff assignment updated.")}
     confirm={fields => member?.active && !fields.has("active") ? "Deactivate this staff member? Their leave history will remain available." : undefined}
     submit={fields => tracker("staff", {
       id: member?.id, full_name: inputValue(fields, "name"), staff_code: inputValue(fields, "code"), email: inputValue(fields, "email"),
       designation: inputValue(fields, "designation"), employment_start: inputValue(fields, "employment_start"),
       centre_id: centre, team_id: inputValue(fields, "team"), active: fields.has("active"), schedule: custom ? readSchedule(fields) : null,
     })}>
-    <InputField label="Full name" wide><input name="name" required maxLength={120} defaultValue={member?.full_name} /></InputField>
+    <InputField label="Full name" wide><input name="name" required maxLength={120} defaultValue={member.full_name} readOnly={!!member.account_status} /></InputField>
     <InputField label="Staff ID"><input name="code" maxLength={60} defaultValue={member?.staff_code ?? ""} /></InputField>
-    <InputField label="Email address"><input type="email" name="email" maxLength={254} defaultValue={member?.email ?? ""} /></InputField>
+    <InputField label="Email address"><input type="email" name="email" maxLength={254} defaultValue={member.email ?? ""} readOnly={!!member.account_status} /></InputField>
     <InputField label="Centre"><select value={centre} onChange={event => setCentre(event.target.value)} required>
       <option value="">Select a centre</option>{centres.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></InputField>
     <InputField label="Team"><select name="team" key={centre} defaultValue={teams.some(team => team.id === member?.team_id) ? member?.team_id : teams[0]?.id ?? ""} required>
@@ -84,14 +86,20 @@ export function StaffEditor({ workspace, member, onClose, onSaved }: { workspace
   </EditForm>;
 }
 
-export function StaffPage({ workspace, revision, onAdd, onEdit, onLink }: { workspace: Workspace; revision: number; onAdd: () => void; onEdit: (item: Staff) => void; onLink?: (item: Staff) => void }) {
+export function StaffPage({ workspace, revision, onCentre, onAssign, onEdit }: {
+  workspace: Workspace; revision: number; onCentre?: () => void; onAssign?: (item?: Staff) => void; onEdit: (item: Staff) => void;
+}) {
   const [filter, setFilter] = useState(emptyFilter);
   const result = useResource<StaffData>("/api/tracker/staff?" + filterQuery(filter), revision);
   const data = result?.data;
   return <>
     <Filters workspace={workspace} value={filter} onChange={setFilter} staffOnly />
-    <section className="panel"><div className="panel-heading"><div><h2>Staff directory</h2><p>{data?.total ?? "—"} profiles. Staff can appear on the leave calendar without a login.</p></div>
-      <Button variant="primary" onClick={onAdd}><UserRoundPlus size={17} /> Add Staff</Button></div>
+    <section className="panel"><div className="panel-heading">
+      <div><h2>Staff directory</h2><p>{data?.total ?? "—"} staff records</p></div>
+      <div className="row-actions">
+        {onCentre && <Button onClick={onCentre}><Building2 size={17} /> Add Centre</Button>}
+        {onAssign && <Button variant="primary" onClick={() => onAssign()}><UserRoundPlus size={17} /> Assign User</Button>}
+      </div></div>
       <ErrorMessage message={result?.error ?? ""} />
       {!result && <p className="loading" role="status">Loading staff…</p>}
       {data && !data.staff.length && <Empty>No staff profiles match these filters.</Empty>}
@@ -101,32 +109,74 @@ export function StaffPage({ workspace, revision, onAdd, onEdit, onLink }: { work
           <td>{item.centre}</td><td>{item.team}</td><td>{item.designation ?? "—"}</td><td>{item.account_status ?? "No login"}</td>
           <td><span className={"state-pill " + (item.active ? "active" : "")}>{item.active ? "Active" : "Inactive"}</span></td>
           <td><div className="row-actions"><Button variant="ghost" onClick={() => onEdit(item)}><Pencil size={14} /> Edit</Button>
-            {onLink && !item.account_status && <Button variant="ghost" onClick={() => onLink(item)}>Create login</Button>}</div></td></tr>)}
+            {onAssign && !item.account_status && <Button variant="ghost" onClick={() => onAssign(item)}>Link User</Button>}</div></td></tr>)}
         </tbody></table></div>}
       {data && <Pager page={filter.page} total={data.total} onPage={page => setFilter({ ...filter, page })} />}
     </section>
   </>;
 }
 
-type AccountDraft = { account?: AccountRow; member?: Staff };
-export function UserEditor({ workspace, people, draft, onClose, onSaved }: {
-  workspace: Workspace; people: UsersData["staff"]; draft: AccountDraft; onClose: () => void; onSaved: (message: string) => void;
+export function StaffCentreEditor({ onClose, onSaved }: { onClose: () => void; onSaved: (message: string) => void }) {
+  return <EditForm title="Add Centre" description="Each new centre starts with a General team." onClose={onClose}
+    submit={fields => tracker("staff-centre", { name: inputValue(fields, "name") })}
+    onSaved={() => onSaved("Centre added.")}>
+    <InputField label="Centre name" wide><input name="name" required maxLength={120} /></InputField>
+  </EditForm>;
+}
+
+export function StaffAssignmentEditor({ workspace, accounts, member, onClose, onSaved }: {
+  workspace: Workspace; accounts: AccountRow[]; member?: Staff; onClose: () => void; onSaved: (message: string) => void;
 }) {
-  const { account, member } = draft;
+  const [centre, setCentre] = useState("");
+  const available = accounts.filter(account => account.active && !account.staff_id);
+  const centres = workspace.centres.filter(item => item.active && workspace.teams.some(team => team.active && team.centre_id === item.id));
+  const teams = workspace.teams.filter(team => team.active && team.centre_id === centre);
+  const title = member ? "Link User" : "Assign User";
+  if (!available.length || (!member && !centres.length)) {
+    return <Modal title={title} description="" onClose={onClose}>
+      <p>{!available.length ? "There are no enabled, unassigned accounts. Add a user in User Management first." : "Add a centre with an active team before assigning a user."}</p>
+      <div className="modal-actions"><Button onClick={onClose}>Close</Button></div>
+    </Modal>;
+  }
+  return <EditForm title={title} description={member
+    ? `Link an existing login to ${member.full_name} at ${member.centre} and keep the existing leave records.`
+    : "Choose a user from User Management and assign them to a centre and team."} onClose={onClose}
+    submit={fields => {
+      const user_id = inputValue(fields, "user");
+      return tracker("staff-assign", member ? { user_id, staff_id: member.id } : { user_id, centre_id: centre, team_id: inputValue(fields, "team") });
+    }}
+    onSaved={() => onSaved(member ? "User linked to the existing staff record." : "User assigned to the centre.")}>
+    <InputField label="User account" wide><select name="user" required defaultValue="">
+      <option value="">Select a user</option>
+      {available.map(account => <option key={account.id} value={account.id}>{account.name} · {account.email}</option>)}
+    </select></InputField>
+    {!member && <>
+      <InputField label="Centre"><select required value={centre} onChange={event => setCentre(event.target.value)}>
+        <option value="">Select a centre</option>{centres.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select></InputField>
+      <InputField label="Team"><select name="team" required key={centre} defaultValue={teams.length === 1 ? teams[0].id : ""}>
+        <option value="">Select a team</option>{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}
+      </select></InputField>
+    </>}
+  </EditForm>;
+}
+
+type AccountDraft = { account?: AccountRow };
+export function UserEditor({ workspace, account, onClose, onSaved }: {
+  workspace: Workspace; account?: AccountRow; onClose: () => void; onSaved: (message: string) => void;
+}) {
   const [role, setRole] = useState<AccountRow["role"]>(account?.role ?? "staff");
   return <EditForm title={account ? "Edit account" : "Create account"}
-    description={account ? "Link a staff profile to give the account access to that person’s My Leave." : "Enter a login email. The user can set their password from the sign-in page."} onClose={onClose}
+    description={account ? "Manage login details and permissions. Set the person’s centre in Staff Management." : "Enter a login email. The user can set their password from the sign-in page."} onClose={onClose}
     onSaved={() => onSaved(account ? "Account updated." : "Account created. The user can set their password from sign-in.")}
     confirm={fields => account?.active && !fields.has("active") ? "Disable this account and revoke its active sessions?" :
       account?.role === "admin" && role !== "admin" ? "Remove administrator access from this account?" : undefined}
     submit={fields => tracker("user", {
       id: account?.id, name: inputValue(fields, "name"), email: inputValue(fields, "email"), role,
-      staff_id: inputValue(fields, "staff"), active: fields.has("active"), team_ids: fields.getAll("teams"),
+      active: fields.has("active"), team_ids: fields.getAll("teams"),
     })}>
-    <InputField label="Login email" wide><input name="email" type="email" defaultValue={account?.email ?? member?.email ?? ""} maxLength={254} required /></InputField>
-    <InputField label="Account name (optional)" wide><input name="name" defaultValue={account?.name ?? member?.full_name} maxLength={120} /></InputField>
-    <InputField label="Linked staff profile"><select name="staff" defaultValue={account?.staff_id ?? member?.id ?? ""}>
-      <option value="">No linked profile</option>{people.map(person => <option key={person.id} value={person.id}>{person.full_name} · {person.team}{person.active ? "" : " (inactive)"}</option>)}</select></InputField>
+    <InputField label="Login email" wide><input name="email" type="email" defaultValue={account?.email ?? ""} maxLength={254} required /></InputField>
+    <InputField label="Account name (optional)" wide><input name="name" defaultValue={account?.name} maxLength={120} /></InputField>
     <InputField label="Role"><select value={role} onChange={event => setRole(event.target.value as AccountRow["role"])}>
       {roles.map(item => <option value={item} key={item}>{roleLabels[item]}</option>)}</select></InputField>
     {role === "manager" && <fieldset className="wide work-schedule"><legend>Managed teams</legend><div className="teams-picker">
@@ -141,16 +191,16 @@ export function UsersPage({ workspace, revision, onEdit }: { workspace: Workspac
   const [search, setSearch] = useState("");
   const data = result?.data;
   const accounts = data?.accounts.filter(account => (account.name + " " + account.email + " " + roleLabels[account.role]).toLowerCase().includes(search.trim().toLowerCase()));
-  return <section className="panel"><div className="panel-heading"><div><h2>Login accounts</h2><p>Link a staff profile so the user can see and manage their own leave, as allowed by their role.</p></div>
+  return <section className="panel"><div className="panel-heading"><div><h2>Login accounts</h2><p>Assign users to a centre from Staff Management.</p></div>
       <Button variant="primary" disabled={!data} onClick={() => onEdit({})}><Plus size={17} /> Create Account</Button></div>
       <div className="inline-filter"><InputField label="Search accounts"><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search name, email or role" /></InputField></div>
       <ErrorMessage message={result?.error ?? ""} />
       {!result && <p className="loading" role="status">Loading accounts…</p>}
       {accounts && !accounts.length && <Empty>No matching accounts.</Empty>}
       {accounts && accounts.length > 0 && <div className="table-scroll"><table className="data-table">
-        <thead><tr>{["Name", "Email", "Linked staff", "Role", "Assigned teams", "Status", "Last login", "Actions"].map(label => <th key={label}>{label}</th>)}</tr></thead>
+        <thead><tr>{["Name", "Email", "Staff centre", "Role", "Managed teams", "Status", "Last login", "Actions"].map(label => <th key={label}>{label}</th>)}</tr></thead>
         <tbody>{accounts.map(account => <tr key={account.id}>
-          <th scope="row">{account.name}</th><td>{account.email}</td><td>{data?.staff.find(person => person.id === account.staff_id)?.full_name ?? "—"}</td>
+          <th scope="row">{account.name}</th><td>{account.email}</td><td>{data?.staff.find(person => person.id === account.staff_id)?.centre ?? "Unassigned"}</td>
           <td>{roleLabels[account.role]}</td><td>{workspace.teams.filter(team => account.team_ids.includes(team.id)).map(team => team.name).join(", ") || "—"}</td>
           <td>{!account.active ? "Disabled" : account.pending ? "Password not set" : "Active"}</td>
           <td>{account.last_login ? displayDate(todayIn(workspace.settings.timeZone, new Date(account.last_login)), workspace.settings.dateFormat) : "—"}</td>

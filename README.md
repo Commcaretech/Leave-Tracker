@@ -47,9 +47,10 @@ An internal scheduling tool for seeing who is on-site, on leave, working remotel
 
 ## Set up the organisation
 
-- In **Settings → Organisation**, rename the Main Centre and General team or add centres and teams. Teams containing staff must keep their centre until the staff are reassigned. Profiles can be deactivated while retaining their records.
-- In **Staff Management**, use **Add Staff** to create the profile used for the leave calendar, staffing and leave history. A staff profile can have leave recorded without a login. Profiles inherit organisation working hours and weekdays unless a custom schedule is selected.
-- In **User Management**, use **Create Account** and enter the login email. The account is enabled with the Staff role by default. Choose a different role if needed. Managers require one or more team assignments. Select **Linked staff profile** to connect the login to the person’s leave records and enable permitted actions under **My Leave**.
+- In **User Management**, use **Create Account** and enter the login email and optional name. The account is enabled with the Staff role by default. Manager accounts require one or more managed teams.
+- In **Staff Management**, use **Add Centre** to create a centre with a General team. Choose **Assign User**, select an existing account, then select its centre and team. This adds the person to the leave calendar and makes their own records available through **My Leave** according to their role.
+- If a person already has a staff record, use **Link User** on that row to connect their login to the same record and retain its leave history. Use **Edit** to move an existing assignment or adjust working hours. Profiles inherit the organisation working schedule by default.
+- In **Settings → Organisation**, edit centres and maintain teams. Teams containing staff must keep their centre until the staff are reassigned. Staff assignments can be deactivated while retaining their records.
 - For a first-time password or a forgotten password, open the tracker and select **Sign in**, enter the saved email, select **Continue**, then select **Reset password**. Enter the emailed eight-digit code and save a password. The code expires after ten minutes and works once. Setting a password revokes existing sessions. Disabling a login revokes its sessions immediately.
 - In **Settings → Calendar**, set the default view, time zone, date format and work schedule. Add organisation-wide or centre-specific holidays. Public holidays are entered by administrators.
 - In **Settings → Leave categories**, configure names, codes, colours, and classifications. Sensitive leave categories display as **On Leave** for people without permission to see the category. Keep sensitive information in the optional private remarks field.
@@ -69,7 +70,7 @@ A leave entry cannot overlap another entry for the same person. AM and PM meet a
 1. Import this repository as a Next.js project and select Node.js 22 or 24. Use the default install and build commands.
 2. Set the Production variables from the table. Set `BETTER_AUTH_URL` to the exact public HTTPS origin or custom domain users will open. For Preview deployments, use a separate database and configure a stable preview origin before attempting sign-in.
 3. From a trusted workstation or a controlled CI migration job, point `DATABASE_URL_UNPOOLED` at the production database and run `npm run db:migrate`. Keep migrations separate from preview builds.
-4. Deploy, open `/setup`, and create the administrator. Sign in, add a real staff profile without a login, and confirm that a sample operational entry persists after signing out and back in. Use the team and account settings to grant access to other staff.
+4. Deploy, open `/setup`, and create the administrator. Sign in, create a staff account in User Management, and assign it to a centre in Staff Management. Confirm that a sample leave entry persists after signing out and back in.
 
 ## Tests and demonstration data
 
@@ -114,6 +115,6 @@ For a manual demonstration, create and migrate a separate database whose name co
 
 Changes to leave, accounts and organisation data run in transactions. A PostgreSQL transaction lock serializes these mutations, including the first-admin and overlap guards across app instances. Keep new write paths inside that transaction boundary. Update the migration rather than editing production tables manually. Run all checks against a disposable database before rolling out schema or authentication changes.
 
-The tracker does not include leave balances, approvals, scheduled integrations or bulk staff CSV import. Accounts use administrator-assisted links without a mail service.
+The tracker does not include leave balances, approvals, scheduled integrations or bulk staff CSV import.
 
 Official integration references: [Better Auth PostgreSQL](https://better-auth.com/docs/adapters/postgresql), [Neon Node.js](https://neon.com/docs/guides/node), [Next.js installation](https://nextjs.org/docs/app/getting-started/installation).
