@@ -4,7 +4,7 @@ import { useState } from "react";
 import { CalendarDays, CalendarRange, ChevronDown, ClipboardList, Clock3, LayoutDashboard, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Settings as SettingsIcon, Shield, Sun, UsersRound, X } from "lucide-react";
 import type { PageName, UsersData, Workspace } from "@/lib/contracts";
 import { canEditLeave, displayDate, roleLabels, shortDay, type AccountRow, type Staff } from "@/lib/domain";
-import { AccessLink, EditForm, StaffEditor, StaffPage, UserEditor, UsersPage } from "./admin";
+import { EditForm, StaffEditor, StaffPage, UserEditor, UsersPage } from "./admin";
 import { navigateAfterAuth, request, tracker, useResource } from "./client";
 import { LeaveDetail, LeaveForm, type LeaveSelection } from "./leave";
 import { Dashboard, Records } from "./overview";
@@ -24,7 +24,7 @@ const navigation = [
 ] as const;
 
 type Dialog = { kind: "leave"; selection: LeaveSelection } | { kind: "detail"; id: string } | { kind: "staff"; member?: Staff }
-  | { kind: "account"; account?: AccountRow; member?: Staff } | { kind: "link"; link: string } | { kind: "profile" } | { kind: "password" };
+  | { kind: "account"; account?: AccountRow; member?: Staff } | { kind: "profile" } | { kind: "password" };
 
 export function WorkspaceApp({ page, initial }: { page: PageName; initial: Workspace }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -48,9 +48,9 @@ export function WorkspaceApp({ page, initial }: { page: PageName; initial: Works
     add: (selection: LeaveSelection = {}) => setDialog({ kind: "leave", selection }),
     view: (id: string) => setDialog({ kind: "detail", id }),
   };
-  function saved(message: string, link?: string) {
+  function saved(message: string) {
     setRevision(value => value + 1);
-    setDialog(link ? { kind: "link", link } : undefined);
+    setDialog(undefined);
     setToast(message);
   }
   function theme() {
@@ -106,8 +106,7 @@ export function WorkspaceApp({ page, initial }: { page: PageName; initial: Works
         {(page === "my-leave" || page === "records") && <Records workspace={workspace} revision={revision} actions={actions} personal={page === "my-leave"} />}
         {page === "staff" && <StaffPage workspace={workspace} revision={revision} onAdd={() => setDialog({ kind: "staff" })}
           onEdit={member => setDialog({ kind: "staff", member })} onLink={admin ? member => setDialog({ kind: "account", member }) : undefined} />}
-        {page === "users" && <UsersPage workspace={workspace} revision={revision} onEdit={draft => setDialog({ kind: "account", ...draft })}
-          showLink={link => setDialog({ kind: "link", link })} />}
+        {page === "users" && <UsersPage workspace={workspace} revision={revision} onEdit={draft => setDialog({ kind: "account", ...draft })} />}
         {page === "settings" && <SettingsPage workspace={workspace} revision={revision} onSaved={saved} />}
       </main>
     </div>
@@ -117,7 +116,6 @@ export function WorkspaceApp({ page, initial }: { page: PageName; initial: Works
     {dialog?.kind === "staff" && <StaffEditor workspace={workspace} member={dialog.member} onClose={close} onSaved={saved} />}
     {dialog?.kind === "account" && (users?.data ? <UserEditor workspace={workspace} people={users.data.staff} draft={dialog} onClose={close} onSaved={saved} />
       : <Modal title="Account editor" description="Loading linked staff profiles." onClose={close}><ErrorMessage message={users?.error ?? ""} /></Modal>)}
-    {dialog?.kind === "link" && <AccessLink link={dialog.link} onClose={close} />}
     {dialog?.kind === "profile" && <Modal title="Your profile" description={roleLabels[actor.role]} onClose={close}>
       <dl className="detail-grid"><div><dt>Name</dt><dd>{actor.name}</dd></div><div><dt>Email</dt><dd>{actor.email}</dd></div></dl>
       <div className="modal-actions"><Button onClick={close}>Close</Button>

@@ -201,7 +201,7 @@ export async function staffDirectory(actor: Actor, filter: Filter) {
   const [data, count] = await Promise.all([
     sql<Staff>`SELECT ${staffColumns}, s.staff_code, s.email, s.designation,
       CASE WHEN u.id IS NULL THEN NULL WHEN NOT u.active THEN 'Disabled'
-        WHEN a.id IS NULL THEN 'Pending activation' ELSE 'Active' END AS account_status
+        WHEN a.id IS NULL THEN 'Password not set' ELSE 'Active' END AS account_status
       ${staffFrom} LEFT JOIN users u ON u.staff_id = s.id
       LEFT JOIN account a ON a."userId" = u.id AND a."providerId" = 'credential'
       WHERE ${predicate} ORDER BY s.full_name, s.id LIMIT ${pageSize} OFFSET ${(filter.page - 1) * pageSize}`.execute(db),

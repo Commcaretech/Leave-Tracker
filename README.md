@@ -31,6 +31,8 @@ An internal scheduling tool for seeing who is on-site, on leave, working remotel
    | `BETTER_AUTH_URL` | Exact browser origin, including scheme and port where applicable, with no subpath. Local default is `http://localhost:3000`. For Codespaces, use the HTTPS URL shown for port 3000 in the **Ports** panel and keep the port private. |
    | `BETTER_AUTH_SECRET` | Independent random server secret, at least 32 characters. Changing it invalidates existing authentication cookies. |
    | `INITIAL_SETUP_SECRET` | Second independent random secret, at least 32 characters. Required only for the initial administrator. |
+   | `RESEND_API_KEY` | Server-only Resend sending key for password setup and recovery. |
+   | `PASSWORD_RESET_FROM` | Sender address on a [verified Resend domain](https://resend.com/docs/dashboard/domains/introduction), such as `Leave Tracker <accounts@yourdomain.com>`. |
 
 4. Run the schema migration and start Next.js.
 
@@ -39,15 +41,16 @@ An internal scheduling tool for seeing who is on-site, on leave, working remotel
    npm run dev
    ```
 
-   The migration runner applies checked-in SQL in order, records applied filenames and rolls back on failure. The first file is `migrations/001_initial.sql`. It creates the schema, an editable Main Centre and General team, and the default leave categories.
+   The migration runner applies checked-in SQL in order, records applied filenames and rolls back on failure. The first file is `migrations/001_initial.sql`. It creates the schema, an editable Main Centre and General team, and the default leave categories. For an existing database, run the same command before deploying the password reset update to apply `migrations/002_password_reset_codes.sql`.
 
 5. Open `/setup` at the configured origin. Enter the administrator's name, email, new password (at least 12 characters), password confirmation and the value of `INITIAL_SETUP_SECRET`. Sign in from `/login`. Setup closes after the transaction commits. You may remove `INITIAL_SETUP_SECRET` from the runtime environment after confirming sign-in.
 
 ## Set up the organisation
 
 - In **Settings → Organisation**, rename the Main Centre and General team or add centres and teams. Teams containing staff must keep their centre until the staff are reassigned. Profiles can be deactivated while retaining their records.
-- In **Staff Management**, use **Add Staff** for each person, with or without a login. Profiles inherit organisation working hours and weekdays unless a custom schedule is selected.
-- In **User Management**, create a login and optionally link the staff profile. Managers require one or more team assignments. Copy the one-time activation link and share it privately with the intended account holder. The token is stored as a hash, expires after 24 hours, and can be redeemed once. Use **Reset access** to issue a replacement link. Redemption invalidates the account's sessions. Disabling an account invalidates its sessions immediately.
+- In **Staff Management**, use **Add Staff** to create the profile used for the leave calendar, staffing and leave history. A staff profile can have leave recorded without a login. Profiles inherit organisation working hours and weekdays unless a custom schedule is selected.
+- In **User Management**, use **Create Account** and enter the login email. The account is enabled with the Staff role by default. Choose a different role if needed. Managers require one or more team assignments. Select **Linked staff profile** to connect the login to the person’s leave records and enable permitted actions under **My Leave**.
+- For a first-time password or a forgotten password, open the tracker and select **Sign in**, enter the saved email, select **Continue**, then select **Reset password**. Enter the emailed eight-digit code and save a password. The code expires after ten minutes and works once. Setting a password revokes existing sessions. Disabling a login revokes its sessions immediately.
 - In **Settings → Calendar**, set the default view, time zone, date format and work schedule. Add organisation-wide or centre-specific holidays. Public holidays are entered by administrators.
 - In **Settings → Leave categories**, configure names, codes, colours, and classifications. Sensitive leave categories display as **On Leave** for people without permission to see the category. Keep sensitive information in the optional private remarks field.
 - In **Settings → Staffing rules**, set minimum on-site staffing, maximum simultaneous absences, and an away-percentage warning per team. Warnings appear by team and shift and never block valid entries.
@@ -77,7 +80,7 @@ npm test
 npm run build
 ```
 
-For the end-to-end suite, create a **fresh disposable** PostgreSQL database whose name ends in `_e2e`. Set `TEST_DATABASE_URL` to its connection string. Set `DATABASE_URL` to the same string and leave `DATABASE_URL_UNPOOLED` unset while migrating. Set disposable `BETTER_AUTH_SECRET` and `INITIAL_SETUP_SECRET` values (at least 32 characters each). The suite starts the production build on port 3319 and expects no existing administrator. Use a new disposable database for each run.
+For the end-to-end suite, create a **fresh disposable** PostgreSQL database whose name ends in `_e2e`. Set `TEST_DATABASE_URL` to its connection string. Set `DATABASE_URL` to the same string and leave `DATABASE_URL_UNPOOLED` unset while migrating. Set disposable `BETTER_AUTH_SECRET` and `INITIAL_SETUP_SECRET` values (at least 32 characters each). The suite starts the production build on port 3319 and expects no existing administrator. It captures password reset emails locally with a test mailer. Use a new disposable database for each run.
 
 ```sh
 npm run db:migrate
@@ -90,8 +93,8 @@ For a manual demonstration, create and migrate a separate database whose name co
 ## Backups, recovery and troubleshooting
 
 - Use Neon restore points or branches if available to your project. For a portable backup, use an appropriately versioned `pg_dump` client and the direct connection string. Set `PGHOST`, `PGDATABASE`, `PGUSER` and TLS parameters, and supply the password through the protected PostgreSQL passfile or a secure prompt. Run `pg_dump --format=custom --file=leave-tracker.dump`. Store the encrypted backup with restricted access because it contains staff records and credentials.
-- Restore to a separate database with `pg_restore --exit-on-error --no-owner --dbname=restored_database leave-tracker.dump`. Verify migrations, record counts, account access and calendar dates before switching the application to the restored database. Revoke restored sessions and outstanding access links before reopening access if the backup was taken before those sessions and links were revoked.
-- To recover from a forgotten password, use another administrator's one-time reset link. If all administrators lose access, the database owner should restore a verified backup into a separate database or follow their organisation's approved database-owner recovery procedure. Keep the setup marker intact. The public setup route is not a recovery mechanism.
+- Restore to a separate database with `pg_restore --exit-on-error --no-owner --dbname=restored_database leave-tracker.dump`. Verify migrations, record counts, account access and calendar dates before switching the application to the restored database. Revoke any restored sessions and outstanding password reset codes before reopening access.
+- For missing password reset emails, check the account is enabled, the login email matches, and the Resend sender and key are configured. Check the recipient’s spam folder and the provider’s delivery logs. If all administrators lose access to their email accounts, the database owner should follow the organisation's approved recovery procedure and keep the setup marker intact.
 - If `/login` reports a database error, confirm that the runtime URL points to the migrated database, that the database is reachable and that TLS options match the host.
 - If sign-in reports an origin error or repeatedly returns to login, use the exact `BETTER_AUTH_URL`, including its scheme. Codespaces forwarded ports use HTTPS. Clear stale cookies after changing the origin or auth secret.
 - If a person cannot add leave, check their linked active profile, account role, and any manager team assignments. For a deactivated category, choose an active category when editing.
@@ -101,7 +104,7 @@ For a manual demonstration, create and migrate a separate database whose name co
 
 | Path | Responsibility |
 | --- | --- |
-| `src/app/` | App Router pages, login, setup, activation, auth and tracker endpoints |
+| `src/app/` | App Router pages, login, setup, password reset, auth and tracker endpoints |
 | `src/components/` | Workspace, forms, calendar, availability grid, settings and shared UI |
 | `src/lib/domain.ts` | Date-only arithmetic, validation, staffing and permissions |
 | `src/server/` | Database connection, server permissions, authentication, reads, mutations and audit |

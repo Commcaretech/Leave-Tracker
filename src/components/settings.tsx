@@ -87,7 +87,7 @@ export function SettingsPage({ workspace, revision, onSaved }: { workspace: Work
     {tab === "Security" && <>
       <Section title="Account and session controls" action={<Button onClick={() => setEditor({ kind: "security" })}>Edit session settings</Button>}>
         <Rows><Row label="Session lifetime">{config.sessionHours} hours</Row>
-          <Row label="Account activation and password resets"><Link href="/users">Manage accounts and issue links</Link></Row></Rows>
+          <Row label="Login accounts"><Link href="/users">Manage accounts and permissions</Link></Row></Rows>
       </Section>
       <Section title="Audit log">
         {!result && <p className="loading" role="status">Loading audit log…</p>}

@@ -1,6 +1,7 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { betterAuth } from "better-auth";
 import { hashPassword, verifyPassword } from "better-auth/crypto";
+import { after } from "next/server";
 import { z } from "zod";
 import { email, name, password, type Actor } from "@/lib/domain";
 import { audit, db, pool, RequestError, settings, sql, write, type Database } from "./db";
@@ -70,8 +71,8 @@ export async function jsonBody(request: Request): Promise<unknown> {
 }
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
-export async function throttle(request: Request, action: string, maximum: number, identifier?: string) {
-  const ip = process.env.VERCEL ? request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() : "local";
+export async function throttle(request: Request, action: string, maximum: number, identifier?: string, scope: "ip" | "global" = "ip") {
+  const ip = scope === "global" ? "global" : process.env.VERCEL ? request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() : "local";
   const key = digest(action + ":" + (ip || "unknown") + ":" + (identifier ?? ""));
   // Expired keys are pruned as part of the authentication workload.
   if (Math.random() < 0.02) await sql`DELETE FROM auth_limits WHERE until_at < now() - interval '5 minutes'`.execute(db);
@@ -151,28 +152,69 @@ export async function setCredential(transaction: Database, userId: string, hash:
     VALUES (${randomUUID()}, ${userId}, 'credential', ${userId}, ${hash})
     ON CONFLICT ("providerId", "accountId") DO UPDATE SET password = excluded.password, "updatedAt" = now()`.execute(transaction);
   await sql`DELETE FROM "session" WHERE "userId" = ${userId}`.execute(transaction);
-  await sql`DELETE FROM access_links WHERE user_id = ${userId}`.execute(transaction);
+  await sql`DELETE FROM password_reset_codes WHERE user_id = ${userId}`.execute(transaction);
 }
 
-export async function accessLink(transaction: Database, userId: string) {
-  const token = randomBytes(32).toString("base64url");
-  await sql`INSERT INTO access_links (token_hash, user_id, expires_at)
-    VALUES (${digest(token)}, ${userId}, now() + interval '1 day')
-    ON CONFLICT (user_id) DO UPDATE SET token_hash = excluded.token_hash, expires_at = excluded.expires_at`.execute(transaction);
-  return new URL("/activate#token=" + token, baseUrl()).toString();
+function resetCodeHash(address: string, code: string) {
+  const secret = process.env.BETTER_AUTH_SECRET;
+  if (!secret || secret.length < 32) throw new RequestError("Password reset is temporarily unavailable.", 503);
+  return createHmac("sha256", secret).update(JSON.stringify(["password-reset", address, code])).digest("hex");
 }
 
-const activationForm = z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), password, confirm: z.string() })
+export async function requestPasswordReset(request: Request, body: unknown) {
+  const { email: address } = z.object({ email }).parse(body);
+  const apiKey = process.env.RESEND_API_KEY;
+  const from = process.env.PASSWORD_RESET_FROM;
+  if (!apiKey || !from) throw new RequestError("Password reset email is unavailable. Contact your administrator.", 503);
+  await throttle(request, "password-reset-send", 12);
+  await throttle(request, "password-reset-send-address", 1, address, "global");
+
+  const code = randomInt(100_000_000).toString().padStart(8, "0");
+  const hash = resetCodeHash(address, code);
+  const recipient = await write(async transaction => {
+    const { rows } = await sql<{ id: string; email: string }>`SELECT id, email FROM users WHERE email = ${address} AND active`.execute(transaction);
+    if (!rows[0]) return null;
+    await sql`INSERT INTO password_reset_codes (user_id, code_hash, expires_at)
+      VALUES (${rows[0].id}, ${hash}, now() + interval '10 minutes')
+      ON CONFLICT (user_id) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at`.execute(transaction);
+    return rows[0].email;
+  });
+  if (!recipient) return;
+
+  after(async () => {
+    try {
+      const result = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          from,
+          to: [recipient],
+          subject: "Your Leave Tracker password reset code",
+          text: `Your Leave Tracker password reset code is ${code}. It expires in 10 minutes and can be used once. If you did not request a code, you can ignore this email.`,
+        }),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!result.ok) console.error("Password reset email was rejected", { status: result.status });
+    } catch {
+      console.error("Password reset email delivery could not be confirmed");
+    }
+  });
+}
+
+const resetForm = z.object({ email, code: z.string().trim().regex(/^\d{8}$/, "Enter the eight-digit code."), password, confirm: z.string() })
   .refine(value => value.password === value.confirm, "Passwords must match.");
 
-export async function activate(body: unknown) {
-  const form = activationForm.parse(body);
-  const hash = await hashPassword(form.password);
+export async function resetPassword(request: Request, body: unknown) {
+  const form = resetForm.parse(body);
+  await throttle(request, "password-reset-verify", 30);
+  await throttle(request, "password-reset-verify-address", 5, form.email, "global");
+  const codeHash = resetCodeHash(form.email, form.code);
   await write(async transaction => {
-    const { rows } = await sql<{ id: string }>`SELECT u.id FROM access_links l JOIN users u ON u.id = l.user_id
-      WHERE l.token_hash = ${digest(form.token)} AND l.expires_at > now() AND u.active`.execute(transaction);
-    if (!rows[0]) throw new RequestError("This link is invalid or expired. Ask an administrator for a new link.", 404);
-    await setCredential(transaction, rows[0].id, hash);
+    const { rows } = await sql<{ id: string }>`SELECT u.id FROM password_reset_codes r JOIN users u ON u.id = r.user_id
+      WHERE u.email = ${form.email} AND r.code_hash = ${codeHash} AND r.expires_at > now() AND u.active`.execute(transaction);
+    if (!rows[0]) throw new RequestError("This code is invalid or expired. Check the email and code or request a new one.");
+    await setCredential(transaction, rows[0].id, await hashPassword(form.password));
+    await sql`UPDATE users SET "emailVerified" = true, "updatedAt" = now() WHERE id = ${rows[0].id}`.execute(transaction);
     await audit(transaction, rows[0].id, "set_password", "user", rows[0].id);
   });
 }

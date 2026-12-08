@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { canEditLeave, canManageStaff, classifications, clock, computeStaffing, dateRange, durations, email, id,
   isoDate, leaveDuration, name, roles, settingsSchema, windowFor, workSchedule, type Actor, type Category, type Person } from "@/lib/domain";
-import { accessLink, changePassword, requireAdmin } from "./auth";
+import { changePassword, requireAdmin } from "./auth";
 import { audit, RequestError, settings, sql, type Database } from "./db";
 import { holidays, roster, staffingRules, windows } from "./read";
 
@@ -117,16 +117,18 @@ async function saveStaff(database: Database, actor: Actor, input: unknown) {
 }
 
 const accountForm = z.object({
-  id: entityId, name, email, role: z.enum(roles), staff_id: z.union([id, z.literal("")]).transform(value => value || null),
+  id: entityId, name: z.string().trim().max(120).default(""), email, role: z.enum(roles),
+  staff_id: z.union([id, z.literal("")]).transform(value => value || null),
   active: z.boolean(), team_ids: z.array(id).max(100),
 }).refine(value => value.role !== "manager" || value.team_ids.length > 0, "Assign at least one team to a manager.");
 
 async function saveUser(database: Database, actor: Actor, input: unknown) {
   const form = accountForm.parse(input);
   const userId = form.id ?? randomUUID();
-  const old = form.id ? (await sql<{ role: Actor["role"]; active: boolean; email: string; staff_id: string | null }>`
-    SELECT role, active, email, staff_id FROM users WHERE id = ${userId}`.execute(database)).rows[0] : null;
+  const old = form.id ? (await sql<{ name: string; role: Actor["role"]; active: boolean; email: string; staff_id: string | null }>`
+    SELECT name, role, active, email, staff_id FROM users WHERE id = ${userId}`.execute(database)).rows[0] : null;
   if (form.id && !old) throw new RequestError("Account unavailable.", 404);
+  const accountName = form.name || old?.name || form.email.split("@")[0].slice(0, 120);
   if (old?.role === "admin" && old.active && (!form.active || form.role !== "admin")) {
     const count = await sql<{ count: number }>`SELECT count(*)::int AS count FROM users WHERE role = 'admin' AND active
       AND id <> ${userId} AND EXISTS (SELECT 1 FROM account WHERE "userId" = users.id AND "providerId" = 'credential')`.execute(database);
@@ -137,30 +139,22 @@ async function saveUser(database: Database, actor: Actor, input: unknown) {
   const matched = await sql`SELECT id FROM teams WHERE id = ANY(${teams}::uuid[])`.execute(database);
   if (matched.rows.length !== teams.length) throw new RequestError("Select existing teams.");
   if (old) {
-    await sql`UPDATE users SET name = ${form.name}, email = ${form.email}, role = ${form.role}, active = ${form.active},
+    await sql`UPDATE users SET name = ${accountName}, email = ${form.email}, "emailVerified" = "emailVerified" AND email = ${form.email}, role = ${form.role}, active = ${form.active},
       staff_id = ${form.staff_id}, "updatedAt" = now() WHERE id = ${userId}`.execute(database);
     if (!form.active || old.role !== form.role || old.staff_id !== form.staff_id || old.email !== form.email) {
       await sql`DELETE FROM "session" WHERE "userId" = ${userId}`.execute(database);
     }
-    if (!form.active || old.email !== form.email) await sql`DELETE FROM access_links WHERE user_id = ${userId}`.execute(database);
+    if (!form.active || old.email !== form.email) await sql`DELETE FROM password_reset_codes WHERE user_id = ${userId}`.execute(database);
   } else {
     await sql`INSERT INTO users (id, name, email, role, active, staff_id) VALUES
-      (${userId}, ${form.name}, ${form.email}, ${form.role}, ${form.active}, ${form.staff_id})`.execute(database);
+      (${userId}, ${accountName}, ${form.email}, ${form.role}, ${form.active}, ${form.staff_id})`.execute(database);
   }
   await sql`DELETE FROM manager_team_assignments WHERE user_id = ${userId}`.execute(database);
   await sql`INSERT INTO manager_team_assignments (user_id, team_id) SELECT ${userId}, unnest(${teams}::uuid[])`.execute(database);
   await audit(database, actor.id, old ? "updated" : "created", "user", userId, {
     role: form.role, active: form.active, "assigned teams": teams.length,
   });
-  return { id: userId, link: !old && form.active ? await accessLink(database, userId) : undefined };
-}
-
-async function resetUser(database: Database, actor: Actor, userId: string) {
-  if (userId === actor.id) throw new RequestError("Use your profile to change your own password.");
-  if (!(await sql`SELECT 1 FROM users WHERE id = ${userId} AND active`.execute(database)).rows.length) throw new RequestError("Select an active account.");
-  const link = await accessLink(database, userId);
-  await audit(database, actor.id, "issued_access_link", "user", userId);
-  return { link };
+  return { id: userId };
 }
 
 const named = z.object({ id: entityId, name, active: z.boolean() });
@@ -247,7 +241,6 @@ export async function mutate(database: Database, actor: Actor, action: string, i
   requireAdmin(actor);
   switch (action) {
     case "user": return saveUser(database, actor, input);
-    case "user-reset": return resetUser(database, actor, z.object({ id }).parse(input).id);
     case "centre": return saveCentre(database, actor, input);
     case "team": return saveTeam(database, actor, input);
     case "category": return saveCategory(database, actor, input);

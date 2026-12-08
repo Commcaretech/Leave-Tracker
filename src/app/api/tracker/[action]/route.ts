@@ -1,4 +1,4 @@
-import { activate, checkOrigin, initialise, jsonBody, requireSession, setupOpen, throttle } from "@/server/auth";
+import { checkOrigin, initialise, jsonBody, requestPasswordReset, requireSession, resetPassword, setupOpen, throttle } from "@/server/auth";
 import { settings, sql, write, RequestError } from "@/server/db";
 import { errorReply, reply } from "@/server/http";
 import { dashboard, directory, exportRecords, leaveDetail, leaveRecords, parseFilter, scheduleData, settingsData, staffDirectory, usersData } from "@/server/read";
@@ -34,10 +34,15 @@ export async function POST(request: Request, context: RouteContext<"/api/tracker
     checkOrigin(request);
     const { action } = await context.params;
     const body = await jsonBody(request);
-    if (action === "setup" || action === "activate") {
+    if (action === "setup") {
       await throttle(request, action, 12);
-      if (action === "setup" && !await setupOpen()) throw new RequestError("Initial setup is closed.", 404);
-      await (action === "setup" ? initialise(body) : activate(body));
+      if (!await setupOpen()) throw new RequestError("Initial setup is closed.", 404);
+      await initialise(body);
+      return reply({ ok: true });
+    }
+    if (action === "activate") return reply({ error: "Open the sign-in page to reset your password." }, 404);
+    if (action === "password-reset-request" || action === "password-reset") {
+      await (action === "password-reset-request" ? requestPasswordReset : resetPassword)(request, body);
       return reply({ ok: true });
     }
     const { actor, sessionId } = await requireSession(request.headers);
