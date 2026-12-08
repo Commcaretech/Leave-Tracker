@@ -2,7 +2,7 @@ import { test, expect, request, type APIRequestContext, type APIResponse } from 
 import { randomUUID } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
 import { Client } from "pg";
-import { addDays, todayIn, weekStart, type Actor, type Category, type Centre, type LeaveRow, type Staff, type Team } from "../src/lib/domain";
+import { addDays, todayIn, weekStart, type AccountRow, type Actor, type Category, type Centre, type Holiday, type LeaveRow, type Staff, type Team } from "../src/lib/domain";
 
 const origin = "http://localhost:3319";
 const password = process.env.LEAVE_TEST_PASSWORD ?? ("Test only " + randomUUID());
@@ -247,6 +247,11 @@ test("PostgreSQL-backed setup, access, leave workflows and responsive schedules"
     await mobile.getByRole("button", { name: "Open navigation" }).click();
     await expect(mobile.getByRole("link", { name: "Leave Calendar", exact: true })).toBeVisible();
     if (process.env.LEAVE_CAPTURE_UI === "1") await mobile.screenshot({ path: testInfo.outputPath("mobile-navigation.png") });
+    await mobile.getByRole("link", { name: "Staff Management", exact: true }).click();
+    await mobile.getByRole("button", { name: "Centres and teams", exact: true }).click();
+    await expect(mobile.getByRole("heading", { name: "North Centre", exact: true })).toBeVisible();
+    expect(await mobile.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
+    if (process.env.LEAVE_CAPTURE_UI === "1") await mobile.screenshot({ path: testInfo.outputPath("mobile-management.png") });
     await mobile.close();
 
     const before = await json<{ ids?: string[]; records: LeaveRow[] }>(await get(manager, "records?staff=" + bob.id));
@@ -271,6 +276,77 @@ test("PostgreSQL-backed setup, access, leave workflows and responsive schedules"
     const staffDirectory = await json<{ staff: Staff[] }>(await get(admin, "staff"));
     expect(staffDirectory.staff.find(record => record.id === alice.id)?.full_name).toBe("Alice Renamed");
     expect((await get(member, "my-leave")).status()).toBe(401);
+
+    const remove = (client: APIRequestContext, kind: string, id: string) => post(client, "management-delete", { kind, id });
+    expect((await remove(manager, "staff", bob.id)).status()).toBe(403);
+    expect((await remove(admin, "staff", bob.id)).status()).toBe(409); // Includes soft-deleted leave.
+    expect((await remove(admin, "user", staffAccount)).status()).toBe(409);
+    expect((await remove(admin, "user", directory.actor.id)).status()).toBe(409);
+    expect((await remove(admin, "centre", centre)).status()).toBe(409);
+    expect((await remove(admin, "team", team)).status()).toBe(409);
+    expect((await remove(admin, "category", category("AL"))).status()).toBe(409);
+    await json(await post(admin, "category", {
+      name: "Unused category", code: "TEST", colour: "#123456", classification: "leave", active: true, sensitive: false,
+    }));
+    const categories = await json<{ categories: Category[] }>(await get(admin, "directory"));
+    await json(await remove(admin, "category", categories.categories.find(item => item.code === "TEST")!.id));
+
+    await page.getByRole("link", { name: "Staff Management", exact: true }).click();
+    await page.getByRole("combobox", { name: "Staff status" }).selectOption("inactive");
+    await expect(page.getByRole("row").filter({ hasText: "Charlie Example" })).toContainText("Inactive");
+    await expect(page.getByRole("row").filter({ hasText: "Alice Renamed" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Centres and teams", exact: true }).click();
+    await page.getByRole("button", { name: "Add Centre", exact: true }).click();
+    await page.getByLabel("Centre name").fill("Temporary Centre");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    const tempCentre = page.getByRole("region", { name: "Temporary Centre", exact: true });
+    await tempCentre.getByRole("button", { name: "Edit Centre" }).click();
+    await page.getByLabel("Centre name").fill("Training Centre");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    const training = page.getByRole("region", { name: "Training Centre", exact: true });
+    await training.getByRole("button", { name: "Add Team" }).click();
+    await page.getByLabel("Team name").fill("Practice");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await expect(training.getByText("Practice", { exact: true })).toBeVisible();
+    await training.getByRole("button", { name: "Delete Training Centre Practice team", exact: true }).click();
+    await page.getByRole("button", { name: "Delete team", exact: true }).click();
+    await expect(training.getByText("Practice", { exact: true })).toHaveCount(0);
+    await expect(training.getByText("General", { exact: true })).toBeVisible();
+
+    const structure = await json<{ centres: Centre[]; teams: Team[] }>(await get(admin, "directory"));
+    const trainingId = structure.centres.find(item => item.name === "Training Centre")!.id;
+    const generalId = structure.teams.find(item => item.centre_id === trainingId)!.id;
+    const unusedUser = await createUser("Temporary Account", "temporary@example.test");
+    const unusedAssignment = await json<{ id: string }>(await post(admin, "staff-assign",
+      { user_id: unusedUser, centre_id: trainingId, team_id: generalId }));
+    expect((await remove(admin, "centre", trainingId)).status()).toBe(409);
+    await json(await remove(admin, "staff", unusedAssignment.id));
+    const accounts = await json<{ accounts: AccountRow[] }>(await get(admin, "users"));
+    expect(accounts.accounts.find(account => account.id === unusedUser)?.staff_id).toBeNull();
+    await json(await post(admin, "holiday", { name: "Training Day", centre_id: trainingId, date: target, active: true }));
+    const setupSettings = await json<{ holidays: Holiday[] }>(await get(admin, "settings"));
+    const trainingDay = setupSettings.holidays.find(holiday => holiday.centre_id === trainingId);
+    expect(trainingDay?.id).toBeTruthy();
+    expect((await remove(admin, "centre", trainingId)).status()).toBe(409);
+    await json(await remove(admin, "holiday", trainingDay!.id));
+    await json(await post(admin, "rule", { team_id: generalId, minimum: 1, maximum_away: 1, percentage: 50, active: true }));
+    expect((await remove(admin, "team", generalId)).status()).toBe(409);
+    await json(await remove(admin, "rule", generalId));
+    await training.getByRole("button", { name: "Delete Training Centre", exact: true }).click();
+    const deleteCentre = page.getByRole("dialog", { name: "Delete centre?" });
+    await deleteCentre.getByRole("button", { name: "Cancel" }).click();
+    await expect(training).toBeVisible();
+    await training.getByRole("button", { name: "Delete Training Centre", exact: true }).click();
+    await deleteCentre.getByRole("button", { name: "Delete centre", exact: true }).click();
+    await expect(training).toHaveCount(0);
+    const afterDelete = await json<{ centres: Centre[]; teams: Team[] }>(await get(admin, "directory"));
+    expect(afterDelete.centres.some(item => item.id === trainingId)).toBe(false);
+    expect(afterDelete.teams.some(item => item.id === generalId)).toBe(false);
+    await page.getByRole("link", { name: "User Management", exact: true }).click();
+    await page.getByRole("button", { name: "Delete Temporary Account", exact: true }).click();
+    await page.getByRole("button", { name: "Delete account", exact: true }).click();
+    await expect(page.getByRole("row").filter({ hasText: "temporary@example.test" })).toHaveCount(0);
+
     await page.getByRole("button", { name: "Log out" }).click();
     await expect(page).toHaveURL(/\/login$/);
     await login(admin, form.email);

@@ -192,9 +192,11 @@ export async function dashboard(actor: Actor, config: Settings) {
     shifts: computeStaffing(dateRange(today, addDays(week, 6)), people, entries, config, allHolidays, rules) };
 }
 
-export async function staffDirectory(actor: Actor, filter: Filter) {
+export async function staffDirectory(actor: Actor, filter: Filter, status: string | null = null) {
   if (actor.role !== "admin" && actor.role !== "manager") throw new RequestError("Staff management access is restricted.", 403);
-  const predicate = sql`${assignedTeams(actor)} AND
+  const active = status === "active" ? true : status === "inactive" ? false : null;
+  const predicate = sql`${assignedTeams(actor)} AND (${active}::boolean IS NULL OR s.active = ${active})
+    AND
     (${!filter.q} OR s.full_name ILIKE ${like(filter.q)} OR s.email ILIKE ${like(filter.q)} OR s.staff_code ILIKE ${like(filter.q)})
     AND (${filter.centre || null}::uuid IS NULL OR s.centre_id = ${filter.centre || null}::uuid)
     AND (${filter.team || null}::uuid IS NULL OR s.team_id = ${filter.team || null}::uuid)`;

@@ -206,6 +206,21 @@ textarea { resize: vertical; }
 .setting-row > span { color: var(--muted); }
 .setting-row a, .auth-footer a, .text-link { text-decoration: underline; text-underline-offset: 3px; color: var(--primary-ink); }
 .settings-help { padding: 14px 16px 5px; color: var(--muted); }
+.management-heading, .management-filters { flex-wrap: wrap; }
+.management-filters { display: flex; align-items: end; gap: 12px; max-width: 620px; }
+.management-filters .field { flex: 1 1 175px; min-width: 0; }
+.management-table th > small, .management-table td > small { display: block; font-weight: 400; color: var(--muted); margin-top: 4px; }
+.management-table th[scope="row"] { min-width: 152px; overflow-wrap: anywhere; }
+.management-table td:last-child { min-width: 108px; }
+.button.remove-action { color: var(--bad); }
+.location-groups { display: grid; gap: 12px; padding: 0 16px 16px; }
+.location-group { border: 1px solid var(--line); border-radius: 9px; }
+.location-heading, .location-teams li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; padding: 10px 12px; }
+.location-heading { background: var(--soft); border-radius: 8px 8px 0 0; }
+.location-heading > div:first-child { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; min-width: 0; }
+.location-teams { list-style: none; margin: 0; padding: 0; }
+.location-teams li { border-top: 1px solid var(--line-soft); }
+.location-empty { padding: 10px 12px; color: var(--muted); }
 
 .auth-wrap { min-height: 100dvh; display: grid; place-items: center; padding: 22px; background: radial-gradient(ellipse at top, var(--primary-soft), var(--canvas) 68%); }
 .auth-shell { width: min(100%, 445px); }
@@ -278,5 +293,5 @@ textarea { resize: vertical; }
   .modal { padding: 14px; }
   .setting-row { grid-template-columns: 1fr auto; gap: 4px; }
   .setting-row > span { grid-column: 1; grid-row: 2; }
-  .setting-row .button { grid-column: 2; grid-row: 1 / 3; }
+  .setting-row > .row-actions { grid-column: 2; grid-row: 1 / 3; justify-content: end; }
 }

@@ -21,7 +21,7 @@ export async function GET(request: Request, context: RouteContext<"/api/tracker/
       case "export": return new Response("\ufeff" + await exportRecords(actor, filter, await settings()), {
         headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="leave-records.csv"', "Cache-Control": "private, no-store" },
       });
-      case "staff": return reply(await staffDirectory(actor, filter));
+      case "staff": return reply(await staffDirectory(actor, filter, query.get("status")));
       case "users": return reply(await usersData(actor));
       case "settings": return reply(await settingsData(actor, filter.page));
       default: return reply({ error: "Unavailable." }, 404);

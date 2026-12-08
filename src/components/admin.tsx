@@ -1,8 +1,8 @@
 "use client";
 import { useState, type FormEvent, type ReactNode } from "react";
-import { Building2, Pencil, Plus, UserRoundPlus } from "lucide-react";
+import { Building2, Pencil, Plus, Trash2, UserRoundPlus } from "lucide-react";
 import { emptyFilter, type StaffData, type UsersData, type Workspace } from "@/lib/contracts";
-import { canManageStaff, roleLabels, roles, todayIn, displayDate, type AccountRow, type Schedule, type Staff } from "@/lib/domain";
+import { canManageStaff, roleLabels, roles, todayIn, displayDate, type AccountRow, type Centre, type Schedule, type Staff, type Team } from "@/lib/domain";
 import { filterQuery, tracker, useResource } from "./client";
 import { Filters } from "./filters";
 import { Button, Empty, ErrorMessage, InputField, Modal, Pager, inputValue } from "./ui";
@@ -41,6 +41,50 @@ export function EditForm({ title, description, children, onClose, onSaved, submi
       <Button variant="danger" onClick={() => save(pending.fields)} disabled={busy}>{busy ? "Saving…" : "Confirm change"}</Button>
     </div></>}
   </Modal>;
+}
+
+const deletionCopy = {
+  centre: ["centre", "This permanently removes the centre and its unused teams. Assigned staff, holidays, manager access or staffing rules must be resolved first."],
+  team: ["team", "This permanently removes the team. Assigned staff, manager access and staffing rules must be resolved first."],
+  staff: ["staff assignment", "This permanently removes the assignment and unlinks its user account. Assignments with leave history can be deactivated instead."],
+  user: ["account", "This permanently removes the login and its permissions. Any linked staff record stays in the directory. Accounts with recorded activity can be disabled instead."],
+  holiday: ["holiday", "This permanently removes the holiday. Working-day totals and schedules that used this date may change."],
+  rule: ["staffing rule", "This permanently removes the team’s custom thresholds and restores the default staffing warnings."],
+  category: ["category", "This permanently removes the category. Categories used in leave records can be deactivated instead."],
+} as const;
+
+export type Removal = { kind: keyof typeof deletionCopy; id: string; name: string };
+
+export function RemoveButton({ name, onClick }: { name: string; onClick: () => void }) {
+  return <Button variant="ghost" className="remove-action" aria-label={"Delete " + name} onClick={onClick}><Trash2 size={15} /> Delete</Button>;
+}
+
+export function RemoveDialog({ record, onClose, onSaved }: { record: Removal; onClose: () => void; onSaved: (message: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [label, description] = deletionCopy[record.kind];
+  async function remove() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await tracker("management-delete", { kind: record.kind, id: record.id });
+      onSaved(record.name + " deleted.");
+    } catch (error) { setError((error as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <Modal title={"Delete " + label + "?"} description={record.name} onClose={() => { if (!busy) onClose(); }}>
+    <p>{description}</p>
+    <ErrorMessage message={error} />
+    <div className="modal-actions">
+      <Button onClick={onClose} disabled={busy}>Cancel</Button>
+      <Button variant="danger" onClick={remove} disabled={busy}>{busy ? "Deleting…" : "Delete " + label}</Button>
+    </div>
+  </Modal>;
+}
+
+function StatePill({ active, on = "Active", off = "Inactive" }: { active: boolean; on?: string; off?: string }) {
+  return <span className={"state-pill" + (active ? " active" : "")}>{active ? on : off}</span>;
 }
 
 const weekdays = [[1, "Mon"], [2, "Tue"], [3, "Wed"], [4, "Thu"], [5, "Fri"], [6, "Sat"], [0, "Sun"]] as const;
@@ -86,15 +130,27 @@ export function StaffEditor({ workspace, member, onClose, onSaved }: { workspace
   </EditForm>;
 }
 
-export function StaffPage({ workspace, revision, onCentre, onAssign, onEdit }: {
+export function StaffPage({ workspace, revision, onCentre, onAssign, onEdit, onRemove, onSaved }: {
   workspace: Workspace; revision: number; onCentre?: () => void; onAssign?: (item?: Staff) => void; onEdit: (item: Staff) => void;
+  onRemove?: (record: Removal) => void; onSaved: (message: string) => void;
 }) {
   const [filter, setFilter] = useState(emptyFilter);
-  const result = useResource<StaffData>("/api/tracker/staff?" + filterQuery(filter), revision);
+  const [status, setStatus] = useState("all");
+  const [view, setView] = useState<"staff" | "locations">("staff");
+  const result = useResource<StaffData>(view === "staff" ? "/api/tracker/staff?" + filterQuery(filter) + "&status=" + status : null, revision);
   const data = result?.data;
   return <>
-    <Filters workspace={workspace} value={filter} onChange={setFilter} staffOnly />
-    <section className="panel"><div className="panel-heading">
+    {onCentre && <nav aria-label="Staff Management sections" className="settings-tabs">
+      <Button variant={view === "staff" ? "primary" : "ghost"} aria-pressed={view === "staff"} onClick={() => setView("staff")}>Staff assignments</Button>
+      <Button variant={view === "locations" ? "primary" : "ghost"} aria-pressed={view === "locations"} onClick={() => setView("locations")}>Centres and teams</Button>
+    </nav>}
+    {view === "locations" ? <Locations workspace={workspace} onSaved={onSaved} /> : <>
+    <Filters workspace={workspace} value={filter} onChange={setFilter} staffOnly
+      extra={<InputField label="Staff status"><select value={status} onChange={event => { setStatus(event.target.value); setFilter({ ...filter, page: 1 }); }}>
+        <option value="all">All staff</option><option value="active">Active</option><option value="inactive">Inactive</option>
+      </select></InputField>}
+      onReset={() => setStatus("all")} />
+    <section className="panel"><div className="panel-heading management-heading">
       <div><h2>Staff directory</h2><p>{data?.total ?? "—"} staff records</p></div>
       <div className="row-actions">
         {onCentre && <Button onClick={onCentre}><Building2 size={17} /> Add Centre</Button>}
@@ -102,26 +158,87 @@ export function StaffPage({ workspace, revision, onCentre, onAssign, onEdit }: {
       </div></div>
       <ErrorMessage message={result?.error ?? ""} />
       {!result && <p className="loading" role="status">Loading staff…</p>}
-      {data && !data.staff.length && <Empty>No staff profiles match these filters.</Empty>}
-      {data && data.staff.length > 0 && <div className="table-scroll"><table className="data-table">
-        <thead><tr>{["Staff member", "Staff ID", "Email", "Centre", "Team", "Designation", "Account", "Employment", "Actions"].map(label => <th key={label}>{label}</th>)}</tr></thead>
-        <tbody>{data.staff.map(item => <tr key={item.id}><th scope="row">{item.full_name}</th><td>{item.staff_code ?? "—"}</td><td>{item.email ?? "—"}</td>
-          <td>{item.centre}</td><td>{item.team}</td><td>{item.designation ?? "—"}</td><td>{item.account_status ?? "No login"}</td>
-          <td><span className={"state-pill " + (item.active ? "active" : "")}>{item.active ? "Active" : "Inactive"}</span></td>
+      {data && !data.staff.length && <Empty>{filter.page === 1 ? "No staff assignments match these filters." : "No assignments on this page."}</Empty>}
+      {data && data.staff.length > 0 && <div className="table-scroll"><table className="data-table management-table">
+        <thead><tr>{["Staff member", "Centre and team", "Staff status", "Login", "Actions"].map(label => <th key={label}>{label}</th>)}</tr></thead>
+        <tbody>{data.staff.map(item => <tr key={item.id}><th scope="row">{item.full_name}
+          {item.email && <small>{item.email}</small>}
+          {(item.staff_code || item.designation) && <small>{[item.staff_code, item.designation].filter(Boolean).join(" · ")}</small>}</th>
+          <td>{item.centre}<small>{item.team}</small></td>
+          <td><StatePill active={item.active} /></td><td>{item.account_status ?? "No login"}</td>
           <td><div className="row-actions"><Button variant="ghost" onClick={() => onEdit(item)}><Pencil size={14} /> Edit</Button>
-            {onAssign && !item.account_status && <Button variant="ghost" onClick={() => onAssign(item)}>Link User</Button>}</div></td></tr>)}
+            {onAssign && !item.account_status && <Button variant="ghost" onClick={() => onAssign(item)}>Link User</Button>}
+            {onRemove && <RemoveButton name={item.full_name} onClick={() => onRemove({ kind: "staff", id: item.id, name: item.full_name })} />}
+          </div></td></tr>)}
         </tbody></table></div>}
-      {data && <Pager page={filter.page} total={data.total} onPage={page => setFilter({ ...filter, page })} />}
+      {data && filter.page > 1 && !data.staff.length
+        ? <div className="inline-filter"><Button onClick={() => setFilter({ ...filter, page: 1 })}>Back to first page</Button></div>
+        : data && <Pager page={filter.page} total={data.total} onPage={page => setFilter({ ...filter, page })} />}
     </section>
+    </>}
   </>;
 }
 
-export function StaffCentreEditor({ onClose, onSaved }: { onClose: () => void; onSaved: (message: string) => void }) {
-  return <EditForm title="Add Centre" description="Each new centre starts with a General team." onClose={onClose}
-    submit={fields => tracker("staff-centre", { name: inputValue(fields, "name") })}
-    onSaved={() => onSaved("Centre added.")}>
-    <InputField label="Centre name" wide><input name="name" required maxLength={120} /></InputField>
+type LocationDraft = { kind: "centre"; row?: Centre } | { kind: "team"; row?: Team; centreId: string };
+
+export function LocationEditor({ draft, centres, onClose, onSaved }: {
+  draft: LocationDraft; centres: Centre[]; onClose: () => void; onSaved: (message: string) => void;
+}) {
+  const { kind, row } = draft;
+  const label = kind === "centre" ? "Centre" : "Team";
+  return <EditForm title={(row ? "Edit " : "Add ") + label}
+    description={kind === "centre" && !row ? "Each new centre starts with a General team." : "Inactive locations are kept for existing records."}
+    onClose={onClose} onSaved={() => onSaved(label + (row ? " updated." : " added."))}
+    confirm={fields => row?.active && !fields.has("active") ? `Deactivate ${row.name}?` : undefined}
+    submit={fields => tracker(kind === "centre" && !row ? "staff-centre" : kind, {
+      id: row?.id, name: inputValue(fields, "name"), active: fields.has("active"), centre_id: inputValue(fields, "centre"),
+    })}>
+    <InputField label={label + " name"} wide><input name="name" required maxLength={120} defaultValue={row?.name} /></InputField>
+    {draft.kind === "team" && <InputField label="Centre" wide><select name="centre" required defaultValue={draft.row?.centre_id ?? draft.centreId}>
+      <option value="">Select a centre</option>
+      {centres.map(centre => <option key={centre.id} value={centre.id}>{centre.name}{centre.active ? "" : " (inactive)"}</option>)}
+    </select></InputField>}
+    {(row || kind === "team") && <label className="check-field wide"><input name="active" type="checkbox" defaultChecked={row?.active ?? true} /> Active</label>}
   </EditForm>;
+}
+
+export function Locations({ workspace, onSaved }: { workspace: Workspace; onSaved: (message: string) => void }) {
+  const [draft, setDraft] = useState<LocationDraft>();
+  const [removal, setRemoval] = useState<Removal>();
+  const [search, setSearch] = useState("");
+  const { centres, teams } = workspace;
+  const query = search.trim().toLowerCase();
+  const visible = centres.map(centre => ({
+    centre,
+    teams: teams.filter(team => team.centre_id === centre.id && (centre.name.toLowerCase().includes(query) || team.name.toLowerCase().includes(query))),
+  })).filter(group => group.centre.name.toLowerCase().includes(query) || group.teams.length);
+  return <>
+    <section className="panel">
+      <div className="panel-heading management-heading"><div><h2>Centres and teams</h2><p>{centres.length} centres · {teams.length} teams</p></div>
+        <Button variant="primary" onClick={() => setDraft({ kind: "centre" })}><Building2 size={17} /> Add Centre</Button></div>
+      <div className="inline-filter"><InputField label="Search centres and teams"><input type="search" value={search} onChange={event => setSearch(event.target.value)} /></InputField></div>
+      {!visible.length && <Empty>{query ? "No matching centres or teams." : "No centres configured."}</Empty>}
+      <div className="location-groups">
+        {visible.map(({ centre, teams }) => <section className="location-group" key={centre.id} aria-label={centre.name}>
+          <div className="location-heading"><div><h3>{centre.name}</h3><StatePill active={centre.active} /></div>
+            <div className="row-actions">
+              {centre.active && <Button onClick={() => setDraft({ kind: "team", centreId: centre.id })}><Plus size={15} /> Add Team</Button>}
+              <Button variant="ghost" onClick={() => setDraft({ kind: "centre", row: centre })}><Pencil size={14} /> Edit Centre</Button>
+              <RemoveButton name={centre.name} onClick={() => setRemoval({ kind: "centre", id: centre.id, name: centre.name })} />
+            </div></div>
+          {teams.length ? <ul className="location-teams">{teams.map(team => <li key={team.id}>
+            <div><strong>{team.name}</strong> <StatePill active={team.active} /></div>
+            <div className="row-actions"><Button variant="ghost" onClick={() => setDraft({ kind: "team", row: team, centreId: centre.id })}><Pencil size={14} /> Edit Team</Button>
+              <RemoveButton name={centre.name + " " + team.name + " team"} onClick={() => setRemoval({ kind: "team", id: team.id, name: team.name + " · " + centre.name })} /></div>
+          </li>)}</ul> : <p className="location-empty">{query ? "No matching teams." : "No teams yet."}</p>}
+        </section>)}
+      </div>
+    </section>
+    {draft && <LocationEditor draft={draft} centres={centres} onClose={() => setDraft(undefined)}
+      onSaved={message => { setDraft(undefined); onSaved(message); }} />}
+    {removal && <RemoveDialog record={removal} onClose={() => setRemoval(undefined)}
+      onSaved={message => { setRemoval(undefined); onSaved(message); }} />}
+  </>;
 }
 
 export function StaffAssignmentEditor({ workspace, accounts, member, onClose, onSaved }: {
@@ -186,25 +303,34 @@ export function UserEditor({ workspace, account, onClose, onSaved }: {
   </EditForm>;
 }
 
-export function UsersPage({ workspace, revision, onEdit }: { workspace: Workspace; revision: number; onEdit: (draft: AccountDraft) => void }) {
+export function UsersPage({ workspace, revision, onEdit, onRemove }: {
+  workspace: Workspace; revision: number; onEdit: (draft: AccountDraft) => void; onRemove: (record: Removal) => void;
+}) {
   const result = useResource<UsersData>("/api/tracker/users", revision);
   const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("all");
   const data = result?.data;
-  const accounts = data?.accounts.filter(account => (account.name + " " + account.email + " " + roleLabels[account.role]).toLowerCase().includes(search.trim().toLowerCase()));
-  return <section className="panel"><div className="panel-heading"><div><h2>Login accounts</h2><p>Assign users to a centre from Staff Management.</p></div>
+  const accounts = data?.accounts.filter(account =>
+    (status === "all" || status === (!account.active ? "disabled" : account.pending ? "pending" : "active")) &&
+    (account.name + " " + account.email + " " + roleLabels[account.role]).toLowerCase().includes(search.trim().toLowerCase()));
+  return <section className="panel"><div className="panel-heading management-heading"><div><h2>Login accounts</h2><p>Assign users to a centre from Staff Management.</p></div>
       <Button variant="primary" disabled={!data} onClick={() => onEdit({})}><Plus size={17} /> Create Account</Button></div>
-      <div className="inline-filter"><InputField label="Search accounts"><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search name, email or role" /></InputField></div>
+      <div className="inline-filter management-filters"><InputField label="Search accounts"><input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search name, email or role" /></InputField>
+        <InputField label="Account status"><select value={status} onChange={event => setStatus(event.target.value)}>
+          <option value="all">All accounts</option><option value="active">Active</option><option value="pending">Password not set</option><option value="disabled">Disabled</option>
+        </select></InputField></div>
       <ErrorMessage message={result?.error ?? ""} />
       {!result && <p className="loading" role="status">Loading accounts…</p>}
       {accounts && !accounts.length && <Empty>No matching accounts.</Empty>}
-      {accounts && accounts.length > 0 && <div className="table-scroll"><table className="data-table">
-        <thead><tr>{["Name", "Email", "Staff centre", "Role", "Managed teams", "Status", "Last login", "Actions"].map(label => <th key={label}>{label}</th>)}</tr></thead>
+      {accounts && accounts.length > 0 && <div className="table-scroll"><table className="data-table management-table">
+        <thead><tr>{["Account", "Staff centre", "Role", "Status", "Last login", "Actions"].map(label => <th key={label}>{label}</th>)}</tr></thead>
         <tbody>{accounts.map(account => <tr key={account.id}>
-          <th scope="row">{account.name}</th><td>{account.email}</td><td>{data?.staff.find(person => person.id === account.staff_id)?.centre ?? "Unassigned"}</td>
-          <td>{roleLabels[account.role]}</td><td>{workspace.teams.filter(team => account.team_ids.includes(team.id)).map(team => team.name).join(", ") || "—"}</td>
-          <td>{!account.active ? "Disabled" : account.pending ? "Password not set" : "Active"}</td>
+          <th scope="row">{account.name}<small>{account.email}</small></th><td>{data?.staff.find(person => person.id === account.staff_id)?.centre ?? "Unassigned"}</td>
+          <td>{roleLabels[account.role]}{account.team_ids.length > 0 && <small>{workspace.teams.filter(team => account.team_ids.includes(team.id)).map(team => team.name).join(", ")}</small>}</td>
+          <td><StatePill active={account.active && !account.pending} off={account.active ? "Password not set" : "Disabled"} /></td>
           <td>{account.last_login ? displayDate(todayIn(workspace.settings.timeZone, new Date(account.last_login)), workspace.settings.dateFormat) : "—"}</td>
-          <td><Button variant="ghost" onClick={() => onEdit({ account })}>Edit</Button></td>
+          <td><div className="row-actions"><Button variant="ghost" onClick={() => onEdit({ account })}><Pencil size={14} /> Edit</Button>
+            {account.id !== workspace.actor.id && <RemoveButton name={account.name} onClick={() => onRemove({ kind: "user", id: account.id, name: account.name })} />}</div></td>
         </tr>)}</tbody>
       </table></div>}
     </section>;

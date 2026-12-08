@@ -266,6 +266,73 @@ async function saveRule(database: Database, actor: Actor, input: unknown) {
   await audit(database, actor.id, "updated", "staffing_rule", form.team_id);
 }
 
+async function removeManagementRecord(database: Database, actor: Actor, input: unknown) {
+  const { kind, id: key } = z.object({
+    kind: z.enum(["centre", "team", "staff", "user", "holiday", "rule", "category"]), id,
+  }).parse(input);
+  let removed;
+  switch (kind) {
+    case "centre": {
+      const { rows: [usage] } = await sql<{ staff: boolean; holidays: boolean; managers: boolean; rules: boolean }>`
+        SELECT EXISTS (SELECT 1 FROM staff WHERE centre_id = ${key}) AS staff,
+          EXISTS (SELECT 1 FROM public_holidays WHERE centre_id = ${key}) AS holidays,
+          EXISTS (SELECT 1 FROM manager_team_assignments m JOIN teams t ON t.id = m.team_id WHERE t.centre_id = ${key}) AS managers,
+          EXISTS (SELECT 1 FROM staffing_rules r JOIN teams t ON t.id = r.team_id WHERE t.centre_id = ${key}) AS rules`.execute(database);
+      if (usage.staff || usage.holidays || usage.managers || usage.rules) throw new RequestError(
+        "This centre is in use. Check its staff assignments, centre holidays, managed teams and staffing rules before deleting it.", 409);
+      const teams = await sql<{ id: string }>`DELETE FROM teams WHERE centre_id = ${key} RETURNING id`.execute(database);
+      for (const team of teams.rows) await audit(database, actor.id, "deleted", "team", team.id);
+      removed = await sql`DELETE FROM centres WHERE id = ${key} RETURNING id`.execute(database);
+      break;
+    }
+    case "team": {
+      const { rows: [usage] } = await sql<{ staff: boolean; managers: boolean; rule: boolean }>`
+        SELECT EXISTS (SELECT 1 FROM staff WHERE team_id = ${key}) AS staff,
+          EXISTS (SELECT 1 FROM manager_team_assignments WHERE team_id = ${key}) AS managers,
+          EXISTS (SELECT 1 FROM staffing_rules WHERE team_id = ${key}) AS rule`.execute(database);
+      if (usage.staff || usage.managers || usage.rule) throw new RequestError(
+        "This team is in use. Check its staff assignments, manager access and staffing rule before deleting it.", 409);
+      removed = await sql`DELETE FROM teams WHERE id = ${key} RETURNING id`.execute(database);
+      break;
+    }
+    case "staff": {
+      if ((await sql`SELECT 1 FROM leave_entries WHERE staff_id = ${key} LIMIT 1`.execute(database)).rows.length) {
+        throw new RequestError("This staff assignment has leave history. Use Edit to deactivate it and keep those records.", 409);
+      }
+      const accounts = await sql<{ id: string }>`
+        UPDATE users SET staff_id = NULL, "updatedAt" = now() WHERE staff_id = ${key} RETURNING id`.execute(database);
+      for (const account of accounts.rows) await audit(database, actor.id, "unassigned_staff", "user", account.id, { staff_id: key });
+      removed = await sql`DELETE FROM staff WHERE id = ${key} RETURNING id`.execute(database);
+      break;
+    }
+    case "user": {
+      if (key === actor.id) throw new RequestError("You cannot delete the account you are signed in with.", 409);
+      const { rows: [usage] } = await sql<{ history: boolean }>`
+        SELECT EXISTS (SELECT 1 FROM audit_logs WHERE user_id = ${key})
+          OR EXISTS (SELECT 1 FROM leave_entries WHERE created_by = ${key} OR updated_by = ${key}) AS history`.execute(database);
+      if (usage.history) throw new RequestError("This account has recorded activity. Use Edit to disable its login and retain its history.", 409);
+      removed = await sql`DELETE FROM users WHERE id = ${key} RETURNING id`.execute(database);
+      break;
+    }
+    case "holiday":
+      removed = await sql`DELETE FROM public_holidays WHERE id = ${key} RETURNING id`.execute(database);
+      break;
+    case "rule":
+      removed = await sql`DELETE FROM staffing_rules WHERE team_id = ${key} RETURNING team_id`.execute(database);
+      break;
+    case "category":
+      if ((await sql`SELECT 1 FROM leave_entries WHERE leave_type_id = ${key} LIMIT 1`.execute(database)).rows.length) {
+        throw new RequestError("This category is used in leave records. Use Edit to deactivate it and keep those records.", 409);
+      }
+      removed = await sql`DELETE FROM leave_types WHERE id = ${key} RETURNING id`.execute(database);
+      break;
+  }
+  if (!removed.rows.length) throw new RequestError("This record is no longer available.", 404);
+  const entity = { category: "leave_type", holiday: "public_holiday", rule: "staffing_rule" } as const;
+  await audit(database, actor.id, "deleted", kind === "category" || kind === "holiday" || kind === "rule" ? entity[kind] : kind, key);
+  return { id: key };
+}
+
 export async function mutate(database: Database, actor: Actor, action: string, input: unknown) {
   if (actor.role === "viewer") throw new RequestError("Viewer accounts have read-only access.", 403);
   switch (action) {
@@ -282,6 +349,7 @@ export async function mutate(database: Database, actor: Actor, action: string, i
   }
   requireAdmin(actor);
   switch (action) {
+    case "management-delete": return removeManagementRecord(database, actor, input);
     case "user": return saveUser(database, actor, input);
     case "staff-assign": return assignStaff(database, actor, input);
     case "staff-centre": {

@@ -3,8 +3,8 @@ import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { Pencil, Plus } from "lucide-react";
 import type { SettingsData, Workspace } from "@/lib/contracts";
-import { classifications, classificationLabels, displayDate, type Category, type Centre, type Holiday, type Rule, type Team } from "@/lib/domain";
-import { EditForm, WorkingHours, readSchedule } from "./admin";
+import { classifications, classificationLabels, displayDate, type Category, type Holiday, type Rule } from "@/lib/domain";
+import { EditForm, Locations, RemoveButton, RemoveDialog, WorkingHours, readSchedule, type Removal } from "./admin";
 import { tracker, useResource } from "./client";
 import { Button, CategoryBadge, Empty, ErrorMessage, InputField, Pager, inputValue } from "./ui";
 
@@ -12,8 +12,6 @@ const tabs = ["Organisation", "Calendar", "Leave categories", "Staffing rules", 
 type Tab = typeof tabs[number];
 type Editor =
   | { kind: "organisation" | "calendar" | "security" }
-  | { kind: "centre"; row?: Centre }
-  | { kind: "team"; row?: Team }
   | { kind: "category"; row?: Category }
   | { kind: "holiday"; row?: Holiday }
   | { kind: "rule"; row?: Rule };
@@ -22,9 +20,12 @@ function Section({ title, action, children }: { title: string; action?: ReactNod
   return <section className="panel settings-panel"><div className="panel-heading"><h2>{title}</h2>{action}</div>{children}</section>;
 }
 function Rows({ children }: { children: ReactNode }) { return <div className="settings-rows">{children}</div>; }
-function Row({ label, children, edit }: { label: ReactNode; children: ReactNode; edit?: () => void }) {
+function Row({ label, children, edit, remove }: { label: ReactNode; children: ReactNode; edit?: () => void; remove?: { name: string; onClick: () => void } }) {
   return <div className="setting-row"><strong>{label}</strong><span>{children}</span>
-    {edit && <Button variant="ghost" onClick={edit}><Pencil size={15} /> Edit</Button>}</div>;
+    {(edit || remove) && <div className="row-actions">
+      {edit && <Button variant="ghost" onClick={edit}><Pencil size={15} /> Edit</Button>}
+      {remove && <RemoveButton {...remove} />}
+    </div>}</div>;
 }
 function Add({ label, onClick }: { label: string; onClick: () => void }) {
   return <Button onClick={onClick}><Plus size={16} /> {label}</Button>;
@@ -34,12 +35,14 @@ export function SettingsPage({ workspace, revision, onSaved }: { workspace: Work
   const [tab, setTab] = useState<Tab>("Organisation");
   const [page, setPage] = useState(1);
   const [editor, setEditor] = useState<Editor>();
+  const [removal, setRemoval] = useState<Removal>();
   const result = useResource<SettingsData>("/api/tracker/settings?page=" + page, revision);
   const data = result?.data;
   const config = workspace.settings;
   const date = (value: string) => displayDate(value, config.dateFormat);
   const centreName = (key: string | null) => workspace.centres.find(centre => centre.id === key)?.name ?? "All centres";
   const names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  const remove = (kind: Removal["kind"], id: string, name: string) => ({ name, onClick: () => setRemoval({ kind, id, name }) });
   return <>
     <nav aria-label="Settings sections" className="settings-tabs">{tabs.map(item => <Button key={item} variant={item === tab ? "primary" : "ghost"}
       aria-current={item === tab ? "page" : undefined} onClick={() => setTab(item)}>{item}</Button>)}</nav>
@@ -49,14 +52,7 @@ export function SettingsPage({ workspace, revision, onSaved }: { workspace: Work
         <Rows><Row label="Organisation">{config.organisation}</Row><Row label="Application name">{config.appName}</Row>
           <Row label="Logo">{config.logo ? "Custom logo" : "Default calendar icon"}</Row></Rows>
       </Section>
-      <Section title="Centres" action={<Add label="Add centre" onClick={() => setEditor({ kind: "centre" })} />}>
-        {workspace.centres.length ? <Rows>{workspace.centres.map(row => <Row key={row.id} label={row.name} edit={() => setEditor({ kind: "centre", row })}>
-          {row.active ? "Active" : "Inactive"}</Row>)}</Rows> : <Empty>No centres configured.</Empty>}
-      </Section>
-      <Section title="Teams" action={<Add label="Add team" onClick={() => setEditor({ kind: "team" })} />}>
-        {workspace.teams.length ? <Rows>{workspace.teams.map(row => <Row key={row.id} label={row.name} edit={() => setEditor({ kind: "team", row })}>
-          {centreName(row.centre_id)} · {row.active ? "Active" : "Inactive"}</Row>)}</Rows> : <Empty>No teams configured.</Empty>}
-      </Section>
+      <Locations workspace={workspace} onSaved={onSaved} />
     </>}
     {tab === "Calendar" && <>
       <Section title="Calendar and working hours" action={<Button onClick={() => setEditor({ kind: "calendar" })}>Edit calendar settings</Button>}>
@@ -67,20 +63,23 @@ export function SettingsPage({ workspace, revision, onSaved }: { workspace: Work
       </Section>
       <Section title="Public holidays" action={<Add label="Add holiday" onClick={() => setEditor({ kind: "holiday" })} />}>
         {!result && <p className="loading" role="status">Loading holidays…</p>}
-        {data && (data.holidays.length ? <Rows>{data.holidays.map(row => <Row key={row.id} label={row.name} edit={() => setEditor({ kind: "holiday", row })}>
+        {data && (data.holidays.length ? <Rows>{data.holidays.map(row => <Row key={row.id} label={row.name} edit={() => setEditor({ kind: "holiday", row })}
+          remove={remove("holiday", row.id, row.name)}>
           {date(row.date)} · {centreName(row.centre_id)} · {row.active ? "Active" : "Inactive"}</Row>)}</Rows> : <Empty>No public holidays configured.</Empty>)}
       </Section>
     </>}
     {tab === "Leave categories" && <Section title="Leave and availability categories" action={<Add label="Add category" onClick={() => setEditor({ kind: "category" })} />}>
       <Rows>{workspace.categories.map(row => <Row key={row.id} label={<CategoryBadge label={row.code + " · " + row.name} colour={row.colour} />}
-        edit={() => setEditor({ kind: "category", row })}>{classificationLabels[row.classification]} · {row.active ? "Active" : "Inactive"}{row.sensitive ? " · Shared as On Leave" : ""}</Row>)}</Rows>
+        edit={() => setEditor({ kind: "category", row })} remove={remove("category", row.id, row.name)}>
+        {classificationLabels[row.classification]} · {row.active ? "Active" : "Inactive"}{row.sensitive ? " · Shared as On Leave" : ""}</Row>)}</Rows>
     </Section>}
     {tab === "Staffing rules" && <Section title="Team staffing thresholds">
       <div className="settings-help">A shift falls below minimum when too few scheduled staff are on-site. Potential shortages use the maximum away and percentage thresholds. Teams without an active rule show a potential shortage when two or more people are away.</div>
       {!result && <p className="loading" role="status">Loading staffing rules…</p>}
       {data && <Rows>{workspace.teams.map(team => {
         const rule = data.rules.find(item => item.team_id === team.id);
-        return <Row key={team.id} label={team.name} edit={() => setEditor({ kind: "rule", row: rule ?? { team_id: team.id, minimum: 1, maximum_away: 2, percentage: 50, active: true } })}>
+        return <Row key={team.id} label={team.name} edit={() => setEditor({ kind: "rule", row: rule ?? { team_id: team.id, minimum: 1, maximum_away: 2, percentage: 50, active: true } })}
+          remove={rule ? remove("rule", team.id, team.name + " · " + centreName(team.centre_id)) : undefined}>
           {centreName(team.centre_id)} · {rule?.active ? "Minimum " + rule.minimum + " · Maximum away " + rule.maximum_away + " · " + rule.percentage + "%" : "Default warning threshold"}</Row>;
       })}</Rows>}
     </Section>}
@@ -101,6 +100,8 @@ export function SettingsPage({ workspace, revision, onSaved }: { workspace: Work
     </>}
     {editor && <SettingsEditor editor={editor} workspace={workspace} onClose={() => setEditor(undefined)}
       onSaved={() => { setEditor(undefined); onSaved("Settings updated."); }} />}
+    {removal && <RemoveDialog record={removal} onClose={() => setRemoval(undefined)}
+      onSaved={message => { setRemoval(undefined); onSaved(message); }} />}
   </>;
 }
 
@@ -168,8 +169,8 @@ function SettingsEditor({ editor, workspace, onClose, onSaved }: { editor: Edito
           <label className="check-field"><input type="checkbox" name="sensitive" defaultChecked={editor.row?.sensitive} /> Show as On Leave on shared views</label>
         </>}
         {kind === "holiday" && <InputField label="Holiday date"><input type="date" name="date" defaultValue={editor.row?.date} required /></InputField>}
-        {(kind === "holiday" || kind === "team") && <InputField label="Centre"><select name="centre" required={kind === "team"} defaultValue={editor.row?.centre_id ?? ""}>
-          <option value="">{kind === "team" ? "Select a centre" : "All centres"}</option>{workspace.centres.map(centre => <option key={centre.id} value={centre.id}>{centre.name}</option>)}</select></InputField>}
+        {kind === "holiday" && <InputField label="Centre"><select name="centre" defaultValue={editor.row?.centre_id ?? ""}>
+          <option value="">All centres</option>{workspace.centres.map(centre => <option key={centre.id} value={centre.id}>{centre.name}</option>)}</select></InputField>}
         <label className="check-field wide"><input type="checkbox" name="active" defaultChecked={editor.row?.active ?? true} /> Active</label></>;
       submit = data => tracker(kind, { ...named(data), centre_id: inputValue(data, "centre"), date: inputValue(data, "date"),
         code: inputValue(data, "code"), colour: inputValue(data, "colour"), classification: inputValue(data, "classification"), sensitive: data.has("sensitive") });

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { CalendarDays, CalendarRange, ChevronDown, ClipboardList, Clock3, LayoutDashboard, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Settings as SettingsIcon, Shield, Sun, UsersRound, X } from "lucide-react";
 import type { PageName, UsersData, Workspace } from "@/lib/contracts";
 import { canEditLeave, displayDate, roleLabels, shortDay, type AccountRow, type Staff } from "@/lib/domain";
-import { EditForm, StaffAssignmentEditor, StaffCentreEditor, StaffEditor, StaffPage, UserEditor, UsersPage } from "./admin";
+import { EditForm, LocationEditor, RemoveDialog, StaffAssignmentEditor, StaffEditor, StaffPage, UserEditor, UsersPage, type Removal } from "./admin";
 import { navigateAfterAuth, request, tracker, useResource } from "./client";
 import { LeaveDetail, LeaveForm, type LeaveSelection } from "./leave";
 import { Dashboard, Records } from "./overview";
@@ -23,7 +23,7 @@ const navigation = [
 ] as const;
 
 type Dialog = { kind: "leave"; selection: LeaveSelection } | { kind: "detail"; id: string } | { kind: "staff"; member: Staff }
-  | { kind: "staff-centre" } | { kind: "staff-assign"; member?: Staff }
+  | { kind: "staff-centre" } | { kind: "staff-assign"; member?: Staff } | { kind: "remove"; record: Removal }
   | { kind: "account"; account?: AccountRow } | { kind: "profile" } | { kind: "password" };
 
 export function WorkspaceApp({ page: initialPage, initial }: { page: PageName; initial: Workspace }) {
@@ -150,8 +150,10 @@ export function WorkspaceApp({ page: initialPage, initial }: { page: PageName; i
         {(page === "my-leave" || page === "records") && <Records workspace={workspace} revision={revision} actions={actions} personal={page === "my-leave"} />}
         {page === "staff" && <StaffPage workspace={workspace} revision={revision} onEdit={member => setDialog({ kind: "staff", member })}
           onCentre={admin ? () => setDialog({ kind: "staff-centre" }) : undefined}
-          onAssign={admin ? member => setDialog({ kind: "staff-assign", member }) : undefined} />}
-        {page === "users" && <UsersPage workspace={workspace} revision={revision} onEdit={draft => setDialog({ kind: "account", ...draft })} />}
+          onAssign={admin ? member => setDialog({ kind: "staff-assign", member }) : undefined}
+          onRemove={admin ? record => setDialog({ kind: "remove", record }) : undefined} onSaved={saved} />}
+        {page === "users" && <UsersPage workspace={workspace} revision={revision} onEdit={draft => setDialog({ kind: "account", ...draft })}
+          onRemove={record => setDialog({ kind: "remove", record })} />}
         {page === "settings" && <SettingsPage workspace={workspace} revision={revision} onSaved={saved} />}
       </main>
     </div>
@@ -159,7 +161,8 @@ export function WorkspaceApp({ page: initialPage, initial }: { page: PageName; i
     {dialog?.kind === "leave" && <LeaveForm workspace={workspace} selection={dialog.selection} onClose={close} onSaved={saved} />}
     {dialog?.kind === "detail" && <LeaveDetail id={dialog.id} workspace={workspace} onClose={close} onEdit={record => actions.add({ record })} onDeleted={saved} />}
     {dialog?.kind === "staff" && <StaffEditor workspace={workspace} member={dialog.member} onClose={close} onSaved={saved} />}
-    {dialog?.kind === "staff-centre" && <StaffCentreEditor onClose={close} onSaved={saved} />}
+    {dialog?.kind === "staff-centre" && <LocationEditor draft={{ kind: "centre" }} centres={workspace.centres} onClose={close} onSaved={saved} />}
+    {dialog?.kind === "remove" && <RemoveDialog record={dialog.record} onClose={close} onSaved={saved} />}
     {dialog?.kind === "staff-assign" && (users?.data
       ? <StaffAssignmentEditor workspace={workspace} accounts={users.data.accounts} member={dialog.member} onClose={close} onSaved={saved} />
       : <Modal title="User assignment" description={users?.error ? "" : "Loading user accounts…"} onClose={close}><ErrorMessage message={users?.error ?? ""} /></Modal>)}
