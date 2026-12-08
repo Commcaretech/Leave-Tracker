@@ -1,6 +1,5 @@
 "use client";
-import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CalendarDays, CalendarRange, ChevronDown, ClipboardList, Clock3, LayoutDashboard, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Settings as SettingsIcon, Shield, Sun, UsersRound, X } from "lucide-react";
 import type { PageName, UsersData, Workspace } from "@/lib/contracts";
 import { canEditLeave, displayDate, roleLabels, shortDay, type AccountRow, type Staff } from "@/lib/domain";
@@ -26,11 +25,27 @@ const navigation = [
 type Dialog = { kind: "leave"; selection: LeaveSelection } | { kind: "detail"; id: string } | { kind: "staff"; member?: Staff }
   | { kind: "account"; account?: AccountRow; member?: Staff } | { kind: "profile" } | { kind: "password" };
 
-export function WorkspaceApp({ page, initial }: { page: PageName; initial: Workspace }) {
+export function WorkspaceApp({ page: initialPage, initial }: { page: PageName; initial: Workspace }) {
+  // Tab switching is client-side: the server route still owns the initial
+  // load, refresh and role redirects, but switching tabs below only changes
+  // this state and the URL — it does not navigate, so the sidebar, filters
+  // and already-loaded data are not torn down and rebuilt on every click.
+  const [page, setPage] = useState<PageName>(initialPage);
+  const [dialog, setDialog] = useState<Dialog>();
+  // A server navigation (direct load, refresh, or a role redirect to
+  // /dashboard) re-renders this component with a new `page` prop; adopt it
+  // during render (the React-recommended derived-state pattern — not an
+  // effect, so no cascading render). Client-side tab switches below do not
+  // change the prop, so this is a no-op for them.
+  const [prevInitialPage, setPrevInitialPage] = useState(initialPage);
+  if (prevInitialPage !== initialPage) {
+    setPrevInitialPage(initialPage);
+    setPage(initialPage);
+    setDialog(undefined);
+  }
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [revision, setRevision] = useState(0);
-  const [dialog, setDialog] = useState<Dialog>();
   const [toast, setToast] = useState("");
   const [logoutError, setLogoutError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
@@ -43,6 +58,33 @@ export function WorkspaceApp({ page, initial }: { page: PageName; initial: Works
   const users = useResource<UsersData>(dialog?.kind === "account" ? "/api/tracker/users" : null, revision);
   const available = (key: PageName) => key === "users" || key === "settings" ? admin
     : key === "staff" || key === "records" ? manager : key === "my-leave" ? actor.role !== "viewer" : true;
+  // Browser back / forward: pushState entries created by switchPage fire
+  // popstate instead of navigating, so mirror the URL back into state.
+  // Anything that is not a section this role may see (e.g. /login after a
+  // session ends) is left to the server with a full navigation.
+  useEffect(() => {
+    const onPopState = () => {
+      const section = window.location.pathname.replace(/^\/+|\/+$/g, "");
+      if (section === "") { setPage("dashboard"); setDialog(undefined); window.history.replaceState(null, "", "/dashboard"); return; }
+      if ((navigation as readonly { key: string }[]).some(item => item.key === section) && available(section as PageName)) {
+        setPage(section as PageName); setDialog(undefined); return;
+      }
+      window.location.href = window.location.pathname + window.location.search;
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+    // `available` closes over the (session-stable) actor; re-register if it changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actor]);
+  function switchPage(next: PageName) {
+    setMobileOpen(false);
+    if (next === page) return;
+    if (!available(next)) return; // Server remains the authority on refresh.
+    setDialog(undefined);
+    setPage(next);
+    window.history.pushState(null, "", "/" + next);
+    window.scrollTo(0, 0);
+  }
   const actions = {
     canAdd: workspace.people.some(person => person.active && canEditLeave(actor, person)),
     add: (selection: LeaveSelection = {}) => setDialog({ kind: "leave", selection }),
@@ -76,9 +118,10 @@ export function WorkspaceApp({ page, initial }: { page: PageName; initial: Works
         {["Workspace", "Management"].map(group => {
           const items = navigation.filter(item => item.group === group && available(item.key));
           return items.length > 0 && <div className="nav-group" key={group}><p>{group}</p>
-            {items.map(item => <Link key={item.key} href={"/" + item.key} title={item.title}
-              className={item.key === page ? "nav-link selected" : "nav-link"} aria-current={item.key === page ? "page" : undefined} onClick={() => setMobileOpen(false)}>
-              <item.icon size={19} /><span>{item.title}</span></Link>)}</div>;
+            {items.map(item => <a key={item.key} href={"/" + item.key} title={item.title}
+              className={item.key === page ? "nav-link selected" : "nav-link"} aria-current={item.key === page ? "page" : undefined}
+              onClick={event => { event.preventDefault(); switchPage(item.key); }}>
+              <item.icon size={19} /><span>{item.title}</span></a>)}</div>;
         })}
       </nav>
       <div className="sidebar-bottom">

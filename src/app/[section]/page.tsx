@@ -16,5 +16,9 @@ export default async function Section({ params }: { params: Promise<{ section: s
   if (["users", "settings"].includes(section) && actor.role !== "admin") redirect("/dashboard");
   if (["records", "staff"].includes(section) && !["admin", "manager"].includes(actor.role)) redirect("/dashboard");
   if (section === "my-leave" && actor.role === "viewer") redirect("/dashboard");
-  return <WorkspaceApp key={section} page={section as PageName} initial={await directory(actor)} />;
+  // No key: remounting WorkspaceApp on every section change discarded the
+  // sidebar, filters and cached tab data. Tab switches are handled in
+  // client state (see WorkspaceApp); this server component still runs on
+  // direct loads, refreshes and role redirects.
+  return <WorkspaceApp page={section as PageName} initial={await directory(actor)} />;
 }
