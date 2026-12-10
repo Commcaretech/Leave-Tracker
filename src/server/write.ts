@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { canEditLeave, canManageStaff, classifications, clock, computeStaffing, dateRange, durations, email, id,
+import { canAddLeave, canEditLeave, canManageStaff, classifications, clock, computeStaffing, dateRange, durations, email, id,
   isoDate, leaveDuration, name, roles, settingsSchema, windowFor, workSchedule, type Actor, type Category, type Person } from "@/lib/domain";
 import { changePassword, requireAdmin } from "./auth";
 import { audit, RequestError, settings, sql, type Database } from "./db";
@@ -33,12 +33,16 @@ async function prepareLeave(database: Database, actor: Actor, input: unknown) {
   if (form.id) {
     const previous = await existingLeave(database, actor, form.id);
     if (form.revision !== previous.revision) throw new RequestError("This entry has changed. Close the form and reopen it for the latest version.", 409);
+    if (form.staff_id !== previous.staff_id) throw new RequestError("An existing entry cannot be reassigned to another person.", 403);
+  } else if (form.staff_id !== actor.staff_id) {
+    throw new RequestError("You can only add leave for your own linked staff profile.", 403);
   }
   const found = await sql<Person>`SELECT s.id, s.team_id, s.centre_id, s.full_name, s.active, s.schedule,
     s.employment_start::text, t.name AS team, c.name AS centre
     FROM staff s JOIN teams t ON t.id = s.team_id JOIN centres c ON c.id = s.centre_id WHERE s.id = ${form.staff_id}`.execute(database);
   const person = found.rows[0];
   if (!person || !canEditLeave(actor, person)) throw new RequestError("You cannot submit leave for this staff member.", 403);
+  if (!form.id && !canAddLeave(actor, person)) throw new RequestError("You need an active, linked staff profile to add leave.", 403);
   if (!person.active) throw new RequestError("Select an active staff member.");
   const { rows: categories } = await sql<Category>`SELECT * FROM leave_types WHERE id = ${form.leave_type_id}`.execute(database);
   const category = categories[0];
@@ -69,7 +73,7 @@ async function saveLeave(database: Database, actor: Actor, input: unknown) {
   const { form, start_minute, end_minute } = await prepareLeave(database, actor, input);
   const entry = form.id ?? randomUUID();
   if (form.id) {
-    await sql`UPDATE leave_entries SET staff_id = ${form.staff_id}, leave_type_id = ${form.leave_type_id}, start_date = ${form.start_date},
+    await sql`UPDATE leave_entries SET leave_type_id = ${form.leave_type_id}, start_date = ${form.start_date},
       end_date = ${form.end_date}, duration_type = ${form.duration_type}, start_minute = ${start_minute}, end_minute = ${end_minute},
       private_reason = ${form.private_reason}, public_remarks = ${form.public_remarks}, updated_by = ${actor.id}, updated_at = now(), revision = revision + 1
       WHERE id = ${entry}`.execute(database);

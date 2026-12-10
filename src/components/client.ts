@@ -28,55 +28,80 @@ export function filterQuery(filter: Filter) {
   return new URLSearchParams(Object.entries(filter).map(([key, value]) => [key, String(value)])).toString();
 }
 
-// In-memory cache of successful tracker responses, keyed by request path +
-// revision. It is deliberately not persisted: it only makes returning to a
-// tab visited in this session instant (stale-while-revalidate). Errors are
-// never cached, and a revision bump (after a save) is a different key, so
-// saved changes are always refetched instead of served from the cache.
-const resourceCache = new Map<string, unknown>();
+export function useFilterQuery(filter: Filter) {
+  const [search, setSearch] = useState(filter.q);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearch(filter.q), filter.q ? 180 : 0);
+    return () => clearTimeout(timer);
+  }, [filter.q]);
+  return filterQuery({ ...filter, q: filter.q ? search : "" });
+}
 
-export function useResource<T>(path: string | null, revision = 0) {
-  const key = path ? path + "|" + revision : "";
+// Recent responses belong to the current browser document. Saves advance the
+// revision, and sign-in or sign-out replaces the document and its cache.
+const resourceCache = new Map<string, unknown>();
+const pending = new Map<string, { response: Promise<unknown>; controller: AbortController; consumers: number }>();
+
+function remember(key: string, data: unknown) {
+  resourceCache.delete(key);
+  resourceCache.set(key, data);
+  const oldest = resourceCache.keys().next();
+  if (resourceCache.size > 48 && !oldest.done) resourceCache.delete(oldest.value);
+}
+
+function loadResource(key: string, path: string, cache: boolean) {
+  const existing = pending.get(key);
+  if (existing) return existing;
+  const controller = new AbortController();
+  const response = request(path, { signal: controller.signal }).then(data => {
+    if (cache && !controller.signal.aborted) remember(key, data);
+    return data;
+  }).finally(() => {
+    if (pending.get(key)?.controller === controller) pending.delete(key);
+  });
+  const load = { response, controller, consumers: 0 };
+  pending.set(key, load);
+  return load;
+}
+
+export function useResource<T>(path: string | null, revision = 0, { initial, cache = true }: { initial?: T | null; cache?: boolean } = {}) {
+  const key = path ? path + "|" + revision + (cache ? "" : "|uncached") : "";
   const [result, setResult] = useState<{ key: string; data?: T; error?: string; expired?: boolean }>();
-  // Data already fetched for this exact key: show it on this render, with
-  // no "Loading…" flash, while the effect below revalidates it.
-  const cached = key ? resourceCache.get(key) as T | undefined : undefined;
+  const cached = key && cache ? resourceCache.get(key) as T | undefined : undefined;
   useEffect(() => {
     if (!path) return;
-    const controller = new AbortController();
-    const fetchData = () => {
-      request<T>(path, { signal: controller.signal }).then(data => {
-        resourceCache.set(key, data);
-        if (!controller.signal.aborted) setResult({ key, data });
-      }).catch(error => {
-        if (controller.signal.aborted) return;
-        if (error instanceof ClientError && error.status === 401) {
-          // Session expired: redirect even when stale data is on screen.
-          setResult({ key, error: error.message, expired: true });
-        } else if (cached === undefined) {
-          // First load failed and there is nothing to show.
-          setResult({ key, error: error.message });
-        }
-        // Otherwise keep showing the cached data; the background refresh
-        // simply failed and the next visit or revision will retry.
-      });
-    };
-    // With cached data, revalidate immediately. Without it, keep the
-    // previous 100ms delay so a fast unmount (e.g. a passing navigation)
-    // does not start a fetch that is immediately discarded.
-    if (cached !== undefined) {
-      fetchData();
-      return () => { controller.abort(); };
+    if (initial != null && cache) {
+      remember(key, initial);
+      return;
     }
-    const timer = window.setTimeout(fetchData, 100);
-    return () => { clearTimeout(timer); controller.abort(); };
-    // `cached` is read only to decide whether this key needs the delay;
-    // re-running the effect when it changes would refetch in a loop.
+    let subscribed = true;
+    const load = loadResource(key, path, cache);
+    load.consumers++;
+    load.response.then(data => {
+      if (subscribed) setResult({ key, data: data as T });
+    }).catch(error => {
+      if (!subscribed) return;
+      if (error instanceof ClientError && [401, 403, 404].includes(error.status)) {
+        resourceCache.delete(key);
+        setResult({ key, error: error.message, expired: error.status === 401 });
+      } else if (cached === undefined) {
+        setResult({ key, error: (error as Error).message });
+      }
+    });
+    return () => {
+      subscribed = false;
+      if (--load.consumers === 0 && pending.get(key) === load) {
+        pending.delete(key);
+        load.controller.abort();
+      }
+    };
+    // The cached value is a fallback for this request, not a fetch trigger.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, key]);
+  }, [path, key, cache, initial]);
   useEffect(() => {
     if (result?.expired && result.key === key) navigateAfterAuth("/login");
   }, [result, key]);
+  if (initial != null && key) return { key, data: initial };
   if (result?.key === key) return result;
   if (cached !== undefined) return { key, data: cached };
   return undefined;

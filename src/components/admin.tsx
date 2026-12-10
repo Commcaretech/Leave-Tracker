@@ -3,7 +3,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { Building2, Pencil, Plus, Trash2, UserRoundPlus } from "lucide-react";
 import { emptyFilter, type StaffData, type UsersData, type Workspace } from "@/lib/contracts";
 import { canManageStaff, roleLabels, roles, todayIn, displayDate, type AccountRow, type Centre, type Schedule, type Staff, type Team } from "@/lib/domain";
-import { filterQuery, tracker, useResource } from "./client";
+import { tracker, useFilterQuery, useResource } from "./client";
 import { Filters } from "./filters";
 import { Button, Empty, ErrorMessage, InputField, Modal, Pager, inputValue } from "./ui";
 
@@ -137,7 +137,8 @@ export function StaffPage({ workspace, revision, onCentre, onAssign, onEdit, onR
   const [filter, setFilter] = useState(emptyFilter);
   const [status, setStatus] = useState("all");
   const [view, setView] = useState<"staff" | "locations">("staff");
-  const result = useResource<StaffData>(view === "staff" ? "/api/tracker/staff?" + filterQuery(filter) + "&status=" + status : null, revision);
+  const query = useFilterQuery(filter);
+  const result = useResource<StaffData>(view === "staff" ? "/api/tracker/staff?" + query + "&status=" + status : null, revision);
   const data = result?.data;
   return <>
     {onCentre && <nav aria-label="Staff Management sections" className="settings-tabs">

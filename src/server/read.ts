@@ -3,7 +3,7 @@ import { addDays, canEditLeave, computeStaffing, csvCell, dateRange, displayDate
   type Actor, type AuditRow, type AccountRow, type Category, type Centre, type Holiday, type LeaveRow, type Person, type Rule, type Settings, type Staff, type Team, type WindowEntry } from "@/lib/domain";
 import { emptyFilter, type Filter } from "@/lib/contracts";
 import { requireAdmin } from "./auth";
-import { db, RequestError, settings, sql, type Database } from "./db";
+import { db, RequestError, sql, type Database } from "./db";
 
 const textId = z.union([id, z.literal("")]);
 const sorts = { name: "s.full_name", centre: "c.name", team: "t.name", category: "category", start: "e.start_date", end: "e.end_date", updated: "e.updated_at", recorded: "u.name" } as const;
@@ -31,20 +31,18 @@ export const assignedTeams = (actor: Actor) => actor.role === "admin" ? sql`true
 const privateAllowed = (actor: Actor) => actor.role === "viewer"
   ? sql`false` : sql`(${assignedTeams(actor)} OR s.id = ${actor.staff_id}::uuid)`;
 
-export async function directory(actor: Actor) {
-  const [config, active, centres, teams, categories] = await Promise.all([
-    settings(),
-    sql<Person>`SELECT ${staffColumns} ${staffFrom} WHERE s.active OR ${assignedTeams(actor)} OR s.id = ${actor.staff_id}::uuid
+export async function directory(actor: Actor, config: Settings) {
+  const [active, centres, teams, categories] = await Promise.all([
+    sql<Person>`SELECT s.id, s.full_name, s.centre_id, s.team_id, c.name AS centre, t.name AS team, s.active,
+      NULL AS schedule, NULL AS employment_start
+      ${staffFrom} WHERE s.active OR ${assignedTeams(actor)} OR s.id = ${actor.staff_id}::uuid
       ORDER BY s.full_name, s.id`.execute(db),
     sql<Centre>`SELECT id, name, active FROM centres ORDER BY name`.execute(db),
     sql<Team>`SELECT id, name, centre_id, active FROM teams ORDER BY name`.execute(db),
     sql<Category>`SELECT * FROM leave_types ORDER BY name`.execute(db),
   ]);
-  return { actor, settings: config, today: todayIn(config.timeZone), people: active.rows.map(person => ({
-    id: person.id, full_name: person.full_name, centre: person.centre, team: person.team,
-    centre_id: person.centre_id, team_id: person.team_id, active: person.active,
-    schedule: null, employment_start: null,
-  })), centres: centres.rows, teams: teams.rows, categories: categories.rows };
+  return { actor, settings: config, today: todayIn(config.timeZone), people: active.rows,
+    centres: centres.rows, teams: teams.rows, categories: categories.rows };
 }
 
 export async function holidays(database: Database = db, start?: string, end?: string) {
@@ -53,10 +51,13 @@ export async function holidays(database: Database = db, start?: string, end?: st
       AND (${end ?? null}::date IS NULL OR date <= ${end ?? null}::date) ORDER BY date, name`.execute(database)).rows;
 }
 
+const activeRoster = (team?: string, centre?: string) => sql`s.active
+  AND (${team ?? null}::uuid IS NULL OR s.team_id = ${team ?? null}::uuid)
+  AND (${centre ?? null}::uuid IS NULL OR s.centre_id = ${centre ?? null}::uuid)`;
+
 export async function roster(database: Database, team?: string, centre?: string) {
   return (await sql<Person>`SELECT ${staffColumns} ${staffFrom}
-    WHERE s.active AND (${team ?? null}::uuid IS NULL OR s.team_id = ${team ?? null}::uuid)
-      AND (${centre ?? null}::uuid IS NULL OR s.centre_id = ${centre ?? null}::uuid)
+    WHERE ${activeRoster(team, centre)}
       ORDER BY c.name, t.name, s.full_name, s.id`.execute(database)).rows;
 }
 
@@ -133,23 +134,28 @@ export async function leaveRecords(actor: Actor, filter: Filter, scope: Scope, c
   return { records: data.rows.map(row => present(row, actor, config, allHolidays)), total: count?.rows[0].total ?? data.rows.length };
 }
 
-export async function leaveDetail(actor: Actor, entryId: string) {
+export async function leaveDetail(actor: Actor, entryId: string, config: Settings) {
   const { rows } = await sql<InternalRow>`SELECT ${leaveColumns(actor, "shared", true)} ${leaveFrom}
     WHERE e.id = ${id.parse(entryId)} AND e.deleted_at IS NULL`.execute(db);
   if (!rows[0]) throw new RequestError("This leave entry is unavailable.", 404);
-  const [config, allHolidays] = await Promise.all([settings(), holidays(db, rows[0].start_date)]);
+  const allHolidays = await holidays(db, rows[0].start_date);
   return present(rows[0], actor, config, allHolidays);
 }
 
 async function scheduleInputs(actor: Actor, filter: Filter, config: Settings) {
   const { start, end } = filter;
   if (!start || !end || end > addDays(start, 62)) throw new RequestError("Choose a scheduling period of up to 63 days.");
-  const [allPeople, allHolidays, rules, records] = await Promise.all([
-    roster(db, filter.team || undefined, filter.centre || undefined), holidays(db, start, end), staffingRules(),
+  const team = filter.team || undefined;
+  const centre = filter.centre || undefined;
+  const [allPeople, allHolidays, rules, records, entries] = await Promise.all([
+    roster(db, team, centre), holidays(db, start, end), staffingRules(),
     leaveRecords(actor, filter, "shared", config),
+    sql<WindowEntry>`SELECT ${windowColumns}, lt.classification
+      FROM leave_entries e JOIN leave_types lt ON lt.id = e.leave_type_id JOIN staff s ON s.id = e.staff_id
+      WHERE e.deleted_at IS NULL AND ${activeRoster(team, centre)}
+        AND e.start_date <= ${end}::date AND e.end_date >= ${start}::date`.execute(db),
   ]);
-  const entries = await windows(db, start, end, allPeople.map(person => person.id));
-  return { allPeople, allHolidays, rules, records: records.records, entries };
+  return { allPeople, allHolidays, rules, records: records.records, entries: entries.rows };
 }
 
 export async function scheduleData(actor: Actor, filter: Filter, config: Settings) {

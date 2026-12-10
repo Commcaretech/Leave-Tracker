@@ -1,12 +1,12 @@
 "use client";
 import { useState, type FormEvent } from "react";
-import { AlertTriangle, Pencil, Trash2 } from "lucide-react";
+import { AlertTriangle, ChevronDown, Pencil, Trash2 } from "lucide-react";
 import type { Workspace } from "@/lib/contracts";
-import { canEditLeave, displayDate, durationLabels, durations, timeText, type LeaveRow, type Shift } from "@/lib/domain";
+import { canAddLeave, displayDate, durationLabels, durations, timeText, type LeaveRow, type Shift } from "@/lib/domain";
 import { tracker, useResource } from "./client";
 import { Button, CategoryBadge, ErrorMessage, InputField, Modal, StatusBadge, inputValue } from "./ui";
 
-export type LeaveSelection = { start?: string; end?: string; staff?: string; record?: LeaveRow };
+export type LeaveSelection = { start?: string; end?: string; record?: LeaveRow };
 export type LeaveActions = { add: (selection?: LeaveSelection) => void; view: (entryId: string) => void; canAdd: boolean };
 export const durationText = (entry: LeaveRow) => entry.duration_type === "custom" ? timeText(entry.start_minute) + "–" + timeText(entry.end_minute) : durationLabels[entry.duration_type];
 export const dayCount = (days: number) => days + (days === 1 ? " day" : " days");
@@ -17,19 +17,22 @@ export function LeaveForm({ workspace, selection, onClose, onSaved }: { workspac
   const record = selection.record;
   const [start, setStart] = useState(record?.start_date ?? selection.start ?? workspace.today);
   const [end, setEnd] = useState(record?.end_date ?? selection.end ?? start);
+  const [multipleDays, setMultipleDays] = useState(end !== start);
   const [duration, setDuration] = useState(record?.duration_type ?? "full");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState<{ preview: Preview; body: unknown }>();
-  const people = workspace.people.filter(person => person.active && canEditLeave(workspace.actor, person));
-  const staff = record?.staff_id ?? selection.staff ?? (workspace.actor.role === "staff" ? workspace.actor.staff_id : people[0]?.id);
+  const person = workspace.people.find(person => canAddLeave(workspace.actor, person));
+  const staff = record?.staff_id ?? person?.id;
+  const categories = workspace.categories.filter(category => category.active);
+  const category = record?.leave_type_id ?? categories.find(item => item.code === "AL")?.id ?? "";
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
     const fields = new FormData(event.currentTarget);
     const body = {
-      id: record?.id, revision: record?.revision, staff_id: workspace.actor.role === "staff" ? workspace.actor.staff_id : inputValue(fields, "staff_id"),
-      leave_type_id: inputValue(fields, "leave_type_id"), start_date: start, end_date: duration === "full" ? inputValue(fields, "end_date") : start,
+      id: record?.id, revision: record?.revision, staff_id: staff,
+      leave_type_id: inputValue(fields, "leave_type_id"), start_date: start, end_date: duration === "full" && multipleDays ? end : start,
       duration_type: duration, start_time: inputValue(fields, "start_time"), end_time: inputValue(fields, "end_time"),
       public_remarks: inputValue(fields, "public_remarks"), private_reason: inputValue(fields, "private_reason"),
     };
@@ -38,8 +41,14 @@ export function LeaveForm({ workspace, selection, onClose, onSaved }: { workspac
     setBusy(true);
     setError("");
     try {
-      const preview = await tracker<Preview>("leave-preview", body);
-      setReview({ preview, body });
+      const button = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
+      if (button?.value === "preview") {
+        const preview = await tracker<Preview>("leave-preview", body);
+        setReview({ preview, body });
+      } else {
+        await tracker("leave", body);
+        onSaved(record ? "Leave updated." : "Leave added.");
+      }
     } catch (error) { setError((error as Error).message); }
     finally { setBusy(false); }
   }
@@ -53,36 +62,40 @@ export function LeaveForm({ workspace, selection, onClose, onSaved }: { workspac
     } catch (error) { setError((error as Error).message); setReview(undefined); }
     finally { setBusy(false); }
   }
-  return <Modal title={record ? "Edit leave" : "Add leave"} description="Record leave, remote work or other out-of-office time." onClose={() => { if (!busy) onClose(); }}>
+  return <Modal title={record ? "Edit leave" : "Add my leave"} description={record ? record.full_name : person?.full_name ?? "Ask an administrator to assign your staff profile."} onClose={() => { if (!busy) onClose(); }}>
     <form className={review ? "form-grid hidden" : "form-grid"} onSubmit={submit}>
-      <InputField label="Staff member" wide><select name="staff_id" required defaultValue={staff ?? ""} disabled={workspace.actor.role === "staff"}>
-        <option value="" disabled>Select staff</option>
-        {people.map(person => <option key={person.id} value={person.id}>{person.full_name} · {person.team}</option>)}
-      </select></InputField>
-      <InputField label="Leave category"><select name="leave_type_id" required defaultValue={record?.leave_type_id ?? ""}>
+      <InputField label="Leave category"><select name="leave_type_id" required defaultValue={category}>
         <option value="" disabled>Select a category</option>
-        {workspace.categories.filter(category => category.active).map(category => <option key={category.id} value={category.id}>{category.name}</option>)}
+        {categories.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select></InputField>
       <InputField label="Duration"><select value={duration} onChange={event => setDuration(event.target.value as typeof duration)}>
         {durations.map(value => <option key={value} value={value}>{value === "am" ? "Half day (AM)" : value === "pm" ? "Half day (PM)" : durationLabels[value]}</option>)}
       </select></InputField>
-      <InputField label="Start date"><input name="start_date" type="date" required value={start} onChange={event => {
+      <InputField label="Start date" wide={duration !== "full" || !multipleDays}><input name="start_date" type="date" required value={start} onChange={event => {
         const value = event.target.value;
         if (end === start || end < value) setEnd(value);
         setStart(value);
       }} /></InputField>
-      <InputField label="End date"><input name="end_date" type="date" min={start} required disabled={duration !== "full"}
-        value={duration === "full" ? end : start} onChange={event => setEnd(event.target.value)} /></InputField>
+      {duration === "full" && multipleDays && <InputField label="End date"><input name="end_date" type="date" min={start} required
+        value={end} onChange={event => setEnd(event.target.value)} /></InputField>}
+      {duration === "full" && <label className="check-field wide"><input type="checkbox" checked={multipleDays}
+        onChange={event => setMultipleDays(event.target.checked)} /> Multiple days</label>}
       {duration === "custom" && <>
         <InputField label="Start time"><input name="start_time" type="time" required defaultValue={record?.duration_type === "custom" ? timeText(record.start_minute) : ""} /></InputField>
         <InputField label="End time"><input name="end_time" type="time" required defaultValue={record?.duration_type === "custom" ? timeText(record.end_minute) : ""} /></InputField>
       </>}
-      <InputField label="Public remarks (optional)" wide><textarea name="public_remarks" defaultValue={record?.public_remarks ?? ""} maxLength={600} rows={2} /></InputField>
-      <InputField label="Private remarks (optional)" wide><textarea name="private_reason" defaultValue={record?.private_reason ?? ""} maxLength={1500} rows={2} aria-describedby="private-hint" />
-        <small id="private-hint">Visible to the staff member, administrators and assigned managers. Keep medical details out of this field.</small></InputField>
+      <details className="leave-notes wide" open={record?.public_remarks || record?.private_reason ? true : undefined}>
+        <summary><ChevronDown size={16} /> Remarks <span>Optional</span></summary>
+        <div className="form-grid">
+          <InputField label="Public remarks" wide><textarea name="public_remarks" defaultValue={record?.public_remarks ?? ""} maxLength={600} rows={2} /></InputField>
+          <InputField label="Private remarks" wide><textarea name="private_reason" defaultValue={record?.private_reason ?? ""} maxLength={1500} rows={2} aria-describedby="private-hint" />
+            <small id="private-hint">Visible to the staff member, administrators and assigned managers. Keep medical details out of this field.</small></InputField>
+        </div>
+      </details>
       <div className="wide"><ErrorMessage message={error} /></div>
       <div className="modal-actions wide"><Button type="button" onClick={onClose} disabled={busy}>Cancel</Button>
-        <Button variant="primary" disabled={busy || people.length === 0}>{busy ? "Checking…" : "Review leave"}</Button></div>
+        <Button variant="primary" type="submit" disabled={busy || !staff}>{busy ? "Working…" : "Save Leave"}</Button>
+        <Button className="leave-preview" type="submit" variant="ghost" value="preview" disabled={busy || !staff}>Check staffing</Button></div>
     </form>
     {review && <div className="review">
       <strong>{dayCount(review.preview.days)} recorded</strong>
@@ -101,7 +114,7 @@ export function LeaveForm({ workspace, selection, onClose, onSaved }: { workspac
 }
 
 export function LeaveDetail({ id, workspace, onClose, onEdit, onDeleted }: { id: string; workspace: Workspace; onClose: () => void; onEdit: (row: LeaveRow) => void; onDeleted: (message: string) => void }) {
-  const result = useResource<LeaveRow>("/api/tracker/detail?id=" + encodeURIComponent(id));
+  const result = useResource<LeaveRow>("/api/tracker/detail?id=" + encodeURIComponent(id), 0, { cache: false });
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

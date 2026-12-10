@@ -96,14 +96,9 @@ export async function actorFor(userId: string, database: Database = db) {
 export async function currentSession(headers: Headers) {
   const session = await getAuth().api.getSession({ headers });
   if (!session) return null;
-  const config = await settings();
+  const [config, actor] = await Promise.all([settings(), actorFor(session.user.id)]);
   if (Date.now() - new Date(session.session.createdAt).getTime() >= config.sessionHours * 3600000) return null;
-  const actor = await actorFor(session.user.id);
-  return actor ? { actor, sessionId: session.session.id } : null;
-}
-
-export async function currentActor(headers: Headers) {
-  return (await currentSession(headers))?.actor ?? null;
+  return actor ? { actor, config, sessionId: session.session.id } : null;
 }
 
 export async function requireSession(headers: Headers) {

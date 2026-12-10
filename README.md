@@ -65,6 +65,8 @@ An internal scheduling tool for seeing who is on-site, on leave, working remotel
 | Staff | Shared schedule and own personal leave if linked to a profile | Own account password and personal history |
 | Viewer | Shared scheduling information | Read-only |
 
+Each non-viewer account can add leave only for its own active, linked staff profile. Administrators and managers can still correct existing leave within their permissions. Open **Add Leave** or select dates on the calendar, choose the leave category and duration, and select **Save Leave**. For longer leave, select **Multiple days** or drag across the calendar. **Check staffing** opens the optional preview before saving. Calendar bars use a consistent colour for each staff profile and show the leave category code as text.
+
 A leave entry cannot overlap another entry for the same person. AM and PM meet at 13:00 local clock time, so adjacent entries are allowed. Dashboard counts can overlap when a person is on leave for one shift and remote for another. The on-site card counts people who are on-site throughout their scheduled hours. Availability totals count each person once per shift, and treat any overlapping absence as unavailable for that shift. Full days are stored as PostgreSQL dates, and audit timestamps are stored as instants and displayed in UTC. Historical records use the current team, category and working schedule for display and calculations.
 
 ## Deploy on Vercel
@@ -90,6 +92,8 @@ npm run db:migrate
 npx playwright install chromium
 npm run test:e2e
 ```
+
+For repeatable loading measurements, run the end-to-end suite with `LEAVE_MEASURE_LOADING=1`, or run `node scripts/measure-loading.mjs` against a running test instance with existing staff records. Set `LEAVE_BENCH_URL`, `LEAVE_BENCH_EMAIL` and `LEAVE_BENCH_PASSWORD` for a test administrator. The script reports medians from five fresh Chromium contexts at 80 ms emulated latency, including the first populated dashboard, initial JavaScript bytes, and staff and calendar navigation. Use the same fixture, build mode and machine for comparisons.
 
 For a manual demonstration, create and migrate a separate database whose name contains `demo`, point the app at it and complete administrator setup. Set `DEMO_DATABASE_URL` to that database only, then run `npm run db:seed -- --demo`. This creates 12 fictional profiles across two teams with annual leave, medical leave, remote work, training, meetings, full days, half days and overlapping team absences. The seed is idempotent and does not create login credentials.
 

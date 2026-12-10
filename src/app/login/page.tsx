@@ -13,8 +13,7 @@ export default async function Login({ searchParams }: { searchParams: Promise<{ 
   if (!process.env.DATABASE_URL || !process.env.BETTER_AUTH_SECRET) status = "The tracker is waiting for database and authentication configuration.";
   else {
     try {
-      open = await setupOpen();
-      branding = await settings();
+      [open, branding] = await Promise.all([setupOpen(), settings()]);
     } catch { status = "The tracker cannot reach its database. Check the connection and run the database migration."; }
   }
   return <AuthForm mode="login" branding={branding} status={status} notice={!open && (await searchParams).setup === "complete" ? "Administrator setup is complete. Sign in to continue." : undefined}

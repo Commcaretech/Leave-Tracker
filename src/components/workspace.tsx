@@ -1,13 +1,14 @@
 "use client";
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState, type MouseEvent } from "react";
 import { CalendarDays, CalendarRange, ChevronDown, ClipboardList, Clock3, LayoutDashboard, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Settings as SettingsIcon, Shield, Sun, UsersRound, X } from "lucide-react";
-import type { PageName, UsersData, Workspace } from "@/lib/contracts";
-import { canEditLeave, displayDate, roleLabels, shortDay, type AccountRow, type Staff } from "@/lib/domain";
+import type { DashboardData, PageName, UsersData, Workspace } from "@/lib/contracts";
+import { canAddLeave, displayDate, roleLabels, shortDay, type AccountRow, type Staff } from "@/lib/domain";
 import { EditForm, LocationEditor, RemoveDialog, StaffAssignmentEditor, StaffEditor, StaffPage, UserEditor, UsersPage, type Removal } from "./admin";
 import { navigateAfterAuth, request, tracker, useResource } from "./client";
 import { LeaveDetail, LeaveForm, type LeaveSelection } from "./leave";
 import { Dashboard, Records } from "./overview";
-import { AvailabilityPage, CalendarPage } from "./schedule";
+import { CalendarPage, preloadCalendar } from "./calendar";
+import { AvailabilityPage } from "./schedule";
 import { SettingsPage } from "./settings";
 import { Brand, Button, ErrorMessage, InputField, Modal, inputValue } from "./ui";
 
@@ -26,13 +27,16 @@ type Dialog = { kind: "leave"; selection: LeaveSelection } | { kind: "detail"; i
   | { kind: "staff-centre" } | { kind: "staff-assign"; member?: Staff } | { kind: "remove"; record: Removal }
   | { kind: "account"; account?: AccountRow } | { kind: "profile" } | { kind: "password" };
 
-export function WorkspaceApp({ page: initialPage, initial }: { page: PageName; initial: Workspace }) {
+export function WorkspaceApp({ page: initialPage, initial, initialDashboard }: {
+  page: PageName; initial: Workspace; initialDashboard?: Promise<DashboardData | null>;
+}) {
   // Tab switching is client-side: the server route still owns the initial
   // load, refresh and role redirects, but switching tabs below only changes
   // this state and the URL — it does not navigate, so the sidebar, filters
   // and already-loaded data are not torn down and rebuilt on every click.
   const [page, setPage] = useState<PageName>(initialPage);
   const [dialog, setDialog] = useState<Dialog>();
+  const [dashboardSeed, setDashboardSeed] = useState(initialDashboard);
   // A server navigation (direct load, refresh, or a role redirect to
   // /dashboard) re-renders this component with a new `page` prop; adopt it
   // during render (the React-recommended derived-state pattern — not an
@@ -43,6 +47,7 @@ export function WorkspaceApp({ page: initialPage, initial }: { page: PageName; i
     setPrevInitialPage(initialPage);
     setPage(initialPage);
     setDialog(undefined);
+    setDashboardSeed(initialDashboard);
   }
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -68,6 +73,7 @@ export function WorkspaceApp({ page: initialPage, initial }: { page: PageName; i
       const section = window.location.pathname.replace(/^\/+|\/+$/g, "");
       if (section === "") { setPage("dashboard"); setDialog(undefined); window.history.replaceState(null, "", "/dashboard"); return; }
       if ((navigation as readonly { key: string }[]).some(item => item.key === section) && available(section as PageName)) {
+        if (section !== "dashboard") setDashboardSeed(undefined);
         setPage(section as PageName); setDialog(undefined); return;
       }
       window.location.href = window.location.pathname + window.location.search;
@@ -77,18 +83,24 @@ export function WorkspaceApp({ page: initialPage, initial }: { page: PageName; i
     // `available` closes over the (session-stable) actor; re-register if it changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actor]);
-  function switchPage(next: PageName) {
+  function switchPage(next: PageName, event?: MouseEvent<HTMLAnchorElement>) {
+    if (event && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0)) return;
+    event?.preventDefault();
     setMobileOpen(false);
     if (next === page) return;
     if (!available(next)) return; // Server remains the authority on refresh.
     setDialog(undefined);
+    setDashboardSeed(undefined);
     setPage(next);
     window.history.pushState(null, "", "/" + next);
     window.scrollTo(0, 0);
   }
+  const canAdd = workspace.people.some(person => canAddLeave(actor, person));
   const actions = {
-    canAdd: workspace.people.some(person => person.active && canEditLeave(actor, person)),
-    add: (selection: LeaveSelection = {}) => setDialog({ kind: "leave", selection }),
+    canAdd,
+    add: (selection: LeaveSelection = {}) => {
+      if (selection.record || canAdd) setDialog({ kind: "leave", selection });
+    },
     view: (id: string) => setDialog({ kind: "detail", id }),
   };
   function saved(message: string) {
@@ -121,7 +133,8 @@ export function WorkspaceApp({ page: initialPage, initial }: { page: PageName; i
           return items.length > 0 && <div className="nav-group" key={group}><p>{group}</p>
             {items.map(item => <a key={item.key} href={"/" + item.key} title={item.title}
               className={item.key === page ? "nav-link selected" : "nav-link"} aria-current={item.key === page ? "page" : undefined}
-              onClick={event => { event.preventDefault(); switchPage(item.key); }}>
+              onPointerEnter={item.key === "calendar" ? preloadCalendar : undefined} onFocus={item.key === "calendar" ? preloadCalendar : undefined}
+              onClick={event => switchPage(item.key, event)}>
               <item.icon size={19} /><span>{item.title}</span></a>)}</div>;
         })}
       </nav>
@@ -144,7 +157,9 @@ export function WorkspaceApp({ page: initialPage, initial }: { page: PageName; i
       <main className="main-content" id="workspace-content">
         <div className="page-heading"><h1>{info.title}</h1><p>{info.description}</p></div>
         <ErrorMessage message={logoutError || refreshed?.error || ""} />
-        {page === "dashboard" && <Dashboard workspace={workspace} revision={revision} actions={actions} manageStaff={manager ? () => switchPage("staff") : undefined} />}
+        {page === "dashboard" && <Suspense fallback={<p className="loading" role="status">Loading dashboard…</p>}>
+          <Dashboard workspace={workspace} revision={revision} actions={actions} initial={revision === 0 ? dashboardSeed : undefined} navigate={switchPage} />
+        </Suspense>}
         {page === "calendar" && <CalendarPage workspace={workspace} revision={revision} actions={actions} />}
         {page === "availability" && <AvailabilityPage workspace={workspace} revision={revision} actions={actions} />}
         {(page === "my-leave" || page === "records") && <Records workspace={workspace} revision={revision} actions={actions} personal={page === "my-leave"} />}

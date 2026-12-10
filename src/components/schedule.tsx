@@ -1,124 +1,13 @@
 "use client";
-import { useRef, useState } from "react";
-import FullCalendar from "@fullcalendar/react";
-import dayGrid from "@fullcalendar/daygrid";
-import interaction from "@fullcalendar/interaction";
-import list from "@fullcalendar/list";
+import { useState } from "react";
 import { CalendarDays, ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { emptyFilter, type ScheduleData, type Workspace } from "@/lib/contracts";
-import { addDays, canEditLeave, dateRange, displayDate, monthEnd, shortDay, weekStart, type LeaveRow, type Shift } from "@/lib/domain";
-import { filterQuery, useResource } from "./client";
+import { addDays, canAddLeave, dateRange, displayDate, monthEnd, shortDay, weekStart } from "@/lib/domain";
+import { useFilterQuery, useResource } from "./client";
 import { Filters } from "./filters";
 import { durationText, type LeaveActions } from "./leave";
-import { Button, CategoryBadge, Empty, ErrorMessage, InputField, Modal, StatusBadge } from "./ui";
-
-const calendarViews = { month: "dayGridMonth", week: "dayGridWeek", day: "dayGridDay", agenda: "listWeek" } as const;
-const labels = { month: "Month", week: "Week", day: "Day", agenda: "Agenda" };
-const dayIso = (date: Date) => date.toISOString().slice(0, 10);
-const shortMonth = (date: string) => new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(date + "T00:00:00Z"));
-const holidaysOn = (data: ScheduleData | undefined, date: string) => data?.holidays.filter(holiday => holiday.date === date) ?? [];
-const dateLimits = { start: "1900-02-01", end: "2199-11-30" };
-
-function severity(shifts: Shift[]) {
-  return shifts.some(shift => shift.status === "critical") ? "critical" : shifts.some(shift => shift.status === "warning") ? "warning" : "normal";
-}
-
-export function CalendarPage({ workspace, revision, actions }: { workspace: Workspace; revision: number; actions: LeaveActions }) {
-  const ref = useRef<FullCalendar>(null);
-  const [filter, setFilter] = useState(emptyFilter);
-  const [range, setRange] = useState({ start: "", end: "" });
-  const [title, setTitle] = useState("");
-  const [focus, setFocus] = useState(workspace.today);
-  const [view, setView] = useState(workspace.settings.calendarView);
-  const [selected, setSelected] = useState("");
-  const result = useResource<ScheduleData>(range.start ? "/api/tracker/calendar?" + filterQuery({ ...filter, ...range }) : null, revision);
-  const data = result?.data;
-  const shiftDays = Map.groupBy(data?.shifts ?? [], shift => shift.date);
-  const records = data?.records ?? [];
-  const selectedRows = records.filter(entry => entry.start_date <= selected && entry.end_date >= selected);
-  const format = (date: string) => displayDate(date, workspace.settings.dateFormat);
-
-  function go(date: string) {
-    if (date) ref.current?.getApi().gotoDate(date);
-  }
-
-  return <>
-    <Filters workspace={workspace} value={filter} onChange={setFilter} />
-    <section className="panel calendar-panel">
-      <div className="calendar-toolbar">
-        <div className="calendar-navigation">
-          <Button className="icon-button" aria-label="Previous period" onClick={() => ref.current?.getApi().prev()}><ChevronLeft size={18} /></Button>
-          <Button className="icon-button" aria-label="Next period" onClick={() => ref.current?.getApi().next()}><ChevronRight size={18} /></Button>
-          <Button onClick={() => go(workspace.today)}>Today</Button>
-          <h2>{title || shortMonth(focus)}</h2>
-        </div>
-        <div className="calendar-controls">
-          <InputField label="Month and year"><input type="month" min="1900-02" max="2199-11" value={focus.slice(0, 7)} onChange={event => go(event.target.value ? event.target.value + "-01" : "")} /></InputField>
-          <InputField label="Jump to date"><input type="date" min={dateLimits.start} max={dateLimits.end} value={focus} onChange={event => go(event.target.value)} /></InputField>
-          <InputField label="View"><select value={view} onChange={event => {
-            const next = event.target.value as keyof typeof calendarViews;
-            setView(next);
-            ref.current?.getApi().changeView(calendarViews[next]);
-          }}>{Object.entries(labels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></InputField>
-        </div>
-      </div>
-      <ErrorMessage message={result?.error ?? ""} />
-      <div className="calendar-scroll">
-        <FullCalendar ref={ref} plugins={[dayGrid, interaction, list]} initialView={calendarViews[workspace.settings.calendarView]}
-          initialDate={workspace.today} now={workspace.today + "T12:00:00Z"} timeZone="UTC" firstDay={workspace.settings.firstDay}
-          headerToolbar={false} height="auto" dayMaxEvents={3} selectable={actions.canAdd} selectMirror
-          validRange={dateLimits} fixedWeekCount={false} noEventsText="No leave entries in this period."
-          dayHeaderFormat={{ weekday: "short" }}
-          datesSet={arg => {
-            const next = { start: dayIso(arg.start), end: addDays(dayIso(arg.end), -1) };
-            setRange(previous => previous.start === next.start && previous.end === next.end ? previous : next);
-            setTitle(arg.view.title);
-            setFocus(dayIso(arg.view.calendar.getDate()));
-          }}
-          select={arg => { if (actions.canAdd) actions.add({ start: arg.startStr.slice(0, 10), end: addDays(arg.endStr.slice(0, 10), -1) }); }}
-          dateClick={arg => {
-            if (actions.canAdd) {
-              // FullCalendar selection handles single-date clicks in the day grid.
-              if (arg.view.type === "listWeek") actions.add({ start: arg.dateStr.slice(0, 10) });
-            } else setSelected(arg.dateStr.slice(0, 10));
-          }}
-          dayCellClassNames={arg => holidaysOn(data, dayIso(arg.date)).length ? ["holiday-cell"] : []}
-          dayCellContent={arg => {
-            const date = dayIso(arg.date);
-            const holidays = holidaysOn(data, date);
-            const status = severity(shiftDays.get(date) ?? []);
-            return <div className="calendar-day-label">
-              {status !== "normal" && <button className={"calendar-alert " + status} onClick={event => { event.stopPropagation(); setSelected(date); }}
-                aria-label={status === "critical" ? "Staffing below minimum" : "Potential staffing shortage"}>{status === "critical" ? "Low" : "Watch"}</button>}
-              <button className="date-number" onClick={event => { event.stopPropagation(); setSelected(date); }} aria-label={"View leave on " + format(date)}>{arg.dayNumberText}</button>
-              {holidays.length > 0 && <small title={holidays.map(holiday => holiday.name).join(", ")}>{holidays[0].name}</small>}
-            </div>;
-          }}
-          events={records.map(entry => ({ id: entry.id, title: entry.full_name, start: entry.start_date,
-            end: addDays(entry.end_date, 1), allDay: true, backgroundColor: "transparent", borderColor: "transparent", extendedProps: { entry } }))}
-          eventContent={arg => {
-            const entry = arg.event.extendedProps.entry as LeaveRow;
-            return <button className="calendar-event" style={{ "--category": entry.colour } as React.CSSProperties}
-              onClick={event => { event.stopPropagation(); actions.view(entry.id); }}
-              title={entry.full_name + " · " + entry.category + " · " + durationText(entry)}>
-              <strong>{entry.full_name}</strong><span>{entry.code}{entry.duration_type === "full" ? "" : " " + durationText(entry)}</span>
-            </button>;
-          }} />
-      </div>
-      <div className="schedule-footer">{!result && <span role="status">Loading calendar…</span>}
-        <span>{data ? records.length + " leave entries in view" : ""}</span>
-        <span>{actions.canAdd ? "Click or drag across dates to add leave" : "Select a date or entry for details"}</span></div>
-    </section>
-    {selected && <Modal title={format(selected)} description="Leave entries and staffing for this date." onClose={() => setSelected("")}>
-      {holidaysOn(data, selected).map(holiday => <p className="holiday-note" key={holiday.id}>{holiday.name}</p>)}
-      {(shiftDays.get(selected) ?? []).filter(shift => shift.status !== "normal").map(shift => <p key={shift.team_id + shift.period}>{shift.team} · {shift.period} <StatusBadge status={shift.status} /></p>)}
-      {selectedRows.length ? <div className="day-list">{selectedRows.map(entry => <button key={entry.id} className="day-list-row"
-        onClick={() => { setSelected(""); actions.view(entry.id); }}><strong>{entry.full_name}</strong>
-        <CategoryBadge label={entry.category + " · " + durationText(entry)} colour={entry.colour} /></button>)}</div> : <Empty>No entries for this date.</Empty>}
-      {actions.canAdd && <div className="modal-actions"><Button variant="primary" onClick={() => { setSelected(""); actions.add({ start: selected }); }}><Plus size={16} /> Add Leave</Button></div>}
-    </Modal>}
-  </>;
-}
+import { dateLimits, holidaysOn, severity } from "./schedule-view";
+import { Button, CategoryBadge, Empty, ErrorMessage, InputField, StatusBadge } from "./ui";
 
 type AvailabilityData = ScheduleData & { nonWorking: Record<string, string[]> };
 const periods = { week: "One week", fortnight: "Two weeks", month: "One month" } as const;
@@ -130,7 +19,8 @@ export function AvailabilityPage({ workspace, revision, actions }: { workspace: 
   const [period, setPeriod] = useState<keyof typeof periods>("week");
   const start = period === "month" ? anchor.slice(0, 7) + "-01" : weekStart(anchor, workspace.settings.firstDay);
   const end = period === "month" ? monthEnd(anchor) : addDays(start, period === "week" ? 6 : 13);
-  const result = useResource<AvailabilityData>("/api/tracker/availability?" + filterQuery({ ...filter, start, end }), revision);
+  const query = useFilterQuery({ ...filter, start, end });
+  const result = useResource<AvailabilityData>("/api/tracker/availability?" + query, revision);
   const data = result?.data;
   const dates = dateRange(start, end);
   const rows = Map.groupBy(data?.records ?? [], record => record.staff_id);
@@ -182,8 +72,8 @@ export function AvailabilityPage({ workspace, revision, actions }: { workspace: 
                   title={entry.category + " · " + durationText(entry)} onClick={() => actions.view(entry.id)}>
                   {entry.code}{entry.duration_type === "full" ? "" : " " + (entry.duration_type === "custom" ? durationText(entry) : entry.duration_type.toUpperCase())}
                 </button>)}
-                {!entries.length && (canEditLeave(workspace.actor, person) ? <button className="free-cell"
-                  aria-label={"Add leave for " + person.full_name + " on " + format(date)} onClick={() => actions.add({ staff: person.id, start: date })}>
+                {!entries.length && (canAddLeave(workspace.actor, person) ? <button className="free-cell"
+                  aria-label={"Add my leave on " + format(date)} onClick={() => actions.add({ start: date })}>
                   {off ? "Off" : <Plus size={14} />}</button> : <span className="muted">{off ? "Off" : "—"}</span>)}
               </td>;
             })}

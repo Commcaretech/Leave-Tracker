@@ -1,5 +1,6 @@
 import { test, expect, request, type APIRequestContext, type APIResponse } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { readFile, rm } from "node:fs/promises";
 import { Client } from "pg";
 import { addDays, todayIn, weekStart, type AccountRow, type Actor, type Category, type Centre, type Holiday, type LeaveRow, type Staff, type Team } from "../src/lib/domain";
@@ -49,7 +50,8 @@ test("PostgreSQL-backed setup, access, leave workflows and responsive schedules"
   const member = await newClient();
   const manager = await newClient();
   const viewer = await newClient();
-  const clients = [guest, admin, member, manager, viewer];
+  const charlieLogin = await newClient();
+  const clients = [guest, admin, member, manager, viewer, charlieLogin];
   try {
     await expect(page.goto("/setup")).resolves.toBeTruthy();
     await expect(page.getByRole("heading", { name: "Create the first administrator" })).toBeVisible();
@@ -105,10 +107,11 @@ test("PostgreSQL-backed setup, access, leave workflows and responsive schedules"
     await setPasswordAndLogin(member, "staff@example.test");
     await setPasswordAndLogin(manager, "manager@example.test");
     await setPasswordAndLogin(viewer, "viewer@example.test");
+    await setPasswordAndLogin(charlieLogin, "charlie@example.test");
     expect((await post(manager, "staff-centre", { name: "Restricted centre" })).status()).toBe(403);
     expect((await post(manager, "staff-assign", { user_id: charlieAccount, centre_id: centre, team_id: team })).status()).toBe(403);
     expect(await json(await post(guest, "password-reset-request", { email: "unknown@example.test" }))).toEqual({ ok: true });
-    expect((await messages()).map(item => item.to[0]).sort()).toEqual(["manager@example.test", "staff@example.test", "viewer@example.test"]);
+    expect((await messages()).map(item => item.to[0]).sort()).toEqual(["charlie@example.test", "manager@example.test", "staff@example.test", "viewer@example.test"]);
     expect((await post(admin, "user", { id: directory.actor.id, name: form.name, email: form.email, role: "viewer", staff_id: "", active: true, team_ids: [] })).status()).toBe(409);
     expect((await post(admin, "user", { id: directory.actor.id, name: form.name, email: form.email, role: "admin", staff_id: "", active: false, team_ids: [] })).status()).toBe(409);
     expect((await post(manager, "staff", { ...staffBody, team_id: other, id: charlie.id, full_name: "Reassigned Example" })).status()).toBe(403);
@@ -117,22 +120,34 @@ test("PostgreSQL-backed setup, access, leave workflows and responsive schedules"
     const category = (code: string) => directory.categories.find(item => item.code === code)!.id;
     const leave = { staff_id: alice.id, leave_type_id: category("MC"), start_date: today, end_date: today,
       duration_type: "am", private_reason: secretReason, public_remarks: "Out in the morning" };
-    expect((await post(viewer, "leave", leave)).status()).toBe(403);
+    for (const client of [viewer, manager, admin]) {
+      expect((await post(client, "leave", leave)).status()).toBe(403);
+      expect((await post(client, "leave-preview", leave)).status()).toBe(403);
+    }
     expect((await post(member, "leave", { ...leave, start_date: "2028-02-30", end_date: "2028-02-30" })).status()).toBe(400);
     expect((await post(member, "leave", { ...leave, duration_type: "custom", start_time: "14:00", end_time: "12:00" })).status()).toBe(400);
     expect((await member.post(paths + "leave", { data: leave, headers: { origin: "https://another.example" } })).status()).toBe(403);
-    const morning = await json<{ id: string }>(await post(member, "leave", leave));
+    const concurrent = await Promise.all([post(member, "leave", leave), post(member, "leave", leave)]);
+    expect(concurrent.map(response => response.status()).sort()).toEqual([200, 409]);
+    const morning = await json<{ id: string }>(concurrent.find(response => response.ok())!);
     const afternoon = await json<{ id: string }>(await post(member, "leave", { ...leave, leave_type_id: category("WFH"), duration_type: "pm", private_reason: "" }));
     expect((await post(member, "leave", { ...leave, duration_type: "full" })).status()).toBe(409);
     const remoteBody = { ...leave, staff_id: bob.id, leave_type_id: category("WFH"), duration_type: "full", private_reason: "" };
-    const concurrent = await Promise.all([post(manager, "leave", remoteBody), post(admin, "leave", remoteBody)]);
-    expect(concurrent.map(response => response.status()).sort()).toEqual([200, 409]);
-    const remote = await json<{ id: string }>(concurrent.find(response => response.ok())!);
+    expect((await post(member, "leave", remoteBody)).status()).toBe(403);
+    const legacyDb = new Client({ connectionString: process.env.TEST_DATABASE_URL });
+    await legacyDb.connect();
+    const remote = await legacyDb.query<{ id: string }>(
+      `INSERT INTO leave_entries (staff_id, leave_type_id, start_date, end_date, duration_type, start_minute, end_minute, created_by, updated_by)
+       VALUES ($1, $2, $3, $3, 'full', 0, 1440, $4, $4) RETURNING id`,
+      [bob.id, remoteBody.leave_type_id, today, directory.actor.id],
+    ).then(result => result.rows[0]).finally(() => legacyDb.end());
     expect((await assign(bobAccount)).status()).toBe(409);
     expect(await json(await post(admin, "staff-assign", { user_id: bobAccount, staff_id: bob.id }))).toEqual(bob);
     expect((await json<LeaveRow>(await get(admin, "detail?id=" + remote.id))).staff_id).toBe(bob.id);
-    const multiDay = await json<{ id: string }>(await post(admin, "leave", { ...leave, staff_id: charlie.id, start_date: target, end_date: addDays(target, 2),
+    const multiDay = await json<{ id: string }>(await post(charlieLogin, "leave", { ...leave, staff_id: charlie.id, start_date: target, end_date: addDays(target, 2),
       duration_type: "full", leave_type_id: category("AL") }));
+    const multiDayDetail = await json<LeaveRow>(await get(admin, "detail?id=" + multiDay.id));
+    expect((await post(admin, "leave", { ...leave, id: multiDay.id, revision: multiDayDetail.revision })).status()).toBe(403);
     expect((await post(member, "leave", { ...remoteBody, id: remote.id })).status()).toBe(403);
     expect((await post(manager, "leave-delete", multiDay)).status()).toBe(403);
     expect((await post(viewer, "leave-delete", morning)).status()).toBe(403);
@@ -156,6 +171,12 @@ test("PostgreSQL-backed setup, access, leave workflows and responsive schedules"
     const summary = await json<{ onLeave: number; remote: number; onsite: number }>(await get(admin, "dashboard"));
     const isWeekday = today >= monday && today <= addDays(monday, 4);
     expect([summary.onLeave, summary.remote, summary.onsite]).toEqual(isWeekday ? [1, 2, 1] : [0, 0, 0]);
+    if (process.env.LEAVE_MEASURE_LOADING === "1") {
+      execFileSync(process.execPath, ["scripts/measure-loading.mjs"], {
+        env: { ...process.env, LEAVE_BENCH_URL: origin, LEAVE_BENCH_EMAIL: form.email, LEAVE_BENCH_PASSWORD: password },
+        stdio: "inherit",
+      });
+    }
 
     // Confirm the database records and one multi-day bar are visible in the real browser.
     await page.goto("/login");
@@ -208,20 +229,42 @@ test("PostgreSQL-backed setup, access, leave workflows and responsive schedules"
     await page.getByRole("link", { name: "Leave Calendar", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Leave Calendar" })).toBeVisible();
     await expect(page.locator(".calendar-event").filter({ hasText: "Bob Example" }).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add Leave", exact: true })).toHaveCount(0);
+    const aliceBars = page.locator(".calendar-event").filter({ hasText: "Alice Example" });
+    const bobBar = page.locator(".calendar-event").filter({ hasText: "Bob Example" }).first();
+    await expect(aliceBars).toHaveCount(2);
+    const personColour = (element: Element) => getComputedStyle(element).getPropertyValue("--person-colour");
+    expect(await aliceBars.first().evaluate(personColour)).toBe(await aliceBars.last().evaluate(personColour));
+    expect(await aliceBars.first().evaluate(personColour)).not.toBe(await bobBar.evaluate(personColour));
+    if (process.env.LEAVE_CAPTURE_UI === "1") await page.screenshot({ path: testInfo.outputPath("calendar-colours.png") });
     const emptyDate = addDays(today, 1);
+    const selfService = await browser.newPage({ storageState: await member.storageState() });
+    try {
+      await selfService.goto(origin + "/calendar");
+      await expect(selfService.getByRole("button", { name: "Add Leave", exact: true })).toBeVisible();
+      if (emptyDate.slice(0, 7) !== today.slice(0, 7)) await selfService.getByLabel("Jump to date").fill(emptyDate);
+      await selfService.locator('.fc-daygrid-day[data-date="' + emptyDate + '"] .fc-daygrid-day-frame').click({ position: { x: 25, y: 65 } });
+      const quickLeave = selfService.getByRole("dialog", { name: "Add my leave" });
+      await expect(quickLeave).toContainText("Alice Example");
+      await expect(quickLeave.getByLabel("Start date")).toHaveValue(emptyDate);
+      await expect(quickLeave.getByRole("combobox", { name: "Staff member" })).toHaveCount(0);
+      await expect(quickLeave.getByLabel("End date")).toHaveCount(0);
+      if (process.env.LEAVE_CAPTURE_UI === "1") await selfService.screenshot({ path: testInfo.outputPath("quick-leave.png") });
+      await quickLeave.getByLabel("Multiple days").check();
+      await expect(quickLeave.getByLabel("End date")).toHaveValue(emptyDate);
+      await quickLeave.getByLabel("Multiple days").uncheck();
+      await quickLeave.getByRole("combobox", { name: "Leave category", exact: true }).selectOption(category("EM"));
+      const saveRequest = selfService.waitForRequest(req => req.method() === "POST" && req.url().includes("/api/tracker/leave"));
+      await quickLeave.getByRole("button", { name: "Save Leave", exact: true }).click();
+      expect(new URL((await saveRequest).url()).pathname).toBe("/api/tracker/leave");
+      await expect(selfService.getByText("Leave added.", { exact: true })).toBeVisible();
+    } finally { await selfService.close(); }
+    await page.reload();
     if (emptyDate.slice(0, 7) !== today.slice(0, 7)) await page.getByLabel("Jump to date").fill(emptyDate);
-    await page.locator('.fc-daygrid-day[data-date="' + emptyDate + '"] .fc-daygrid-day-frame').click({ position: { x: 25, y: 65 } });
-    await expect(page.getByRole("dialog", { name: "Add leave" })).toBeVisible();
-    await expect(page.getByLabel("Start date")).toHaveValue(emptyDate);
-    await page.getByRole("combobox", { name: "Leave category", exact: true }).selectOption(category("EM"));
-    await page.getByRole("button", { name: "Review leave" }).click();
-    await expect(page.getByRole("button", { name: "Save Leave", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Save Leave", exact: true }).click();
-    await expect(page.getByText("Leave added.", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Alice Example EM", exact: true }).click();
     await page.getByRole("button", { name: "Edit leave" }).click();
     await page.getByRole("combobox", { name: "Leave category", exact: true }).selectOption(category("TR"));
-    await page.getByRole("button", { name: "Review leave" }).click();
+    await page.getByRole("button", { name: "Check staffing" }).click();
     await page.getByRole("button", { name: "Save Leave", exact: true }).click();
     await expect(page.getByText("Leave updated.", { exact: true })).toBeVisible();
     await page.getByLabel("Jump to date").fill(target);
@@ -338,6 +381,7 @@ test("PostgreSQL-backed setup, access, leave workflows and responsive schedules"
     await expect(training).toBeVisible();
     await training.getByRole("button", { name: "Delete Training Centre", exact: true }).click();
     await deleteCentre.getByRole("button", { name: "Delete centre", exact: true }).click();
+    await expect(page.getByText("Training Centre deleted.", { exact: true })).toBeVisible();
     await expect(training).toHaveCount(0);
     const afterDelete = await json<{ centres: Centre[]; teams: Team[] }>(await get(admin, "directory"));
     expect(afterDelete.centres.some(item => item.id === trainingId)).toBe(false);
@@ -345,6 +389,7 @@ test("PostgreSQL-backed setup, access, leave workflows and responsive schedules"
     await page.getByRole("link", { name: "User Management", exact: true }).click();
     await page.getByRole("button", { name: "Delete Temporary Account", exact: true }).click();
     await page.getByRole("button", { name: "Delete account", exact: true }).click();
+    await expect(page.getByText("Temporary Account deleted.", { exact: true })).toBeVisible();
     await expect(page.getByRole("row").filter({ hasText: "temporary@example.test" })).toHaveCount(0);
 
     await page.getByRole("button", { name: "Log out" }).click();

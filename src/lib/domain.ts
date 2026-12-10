@@ -163,7 +163,10 @@ export function canManageStaff(actor: Actor, teamId: string) {
   return actor.role === "admin" || (actor.role === "manager" && actor.teams.includes(teamId));
 }
 export function canEditLeave(actor: Actor, person: Pick<Person, "id" | "team_id">) {
-  return canManageStaff(actor, person.team_id) || (actor.role === "staff" && actor.staff_id === person.id);
+  return canManageStaff(actor, person.team_id) || (actor.role !== "viewer" && actor.staff_id === person.id);
+}
+export function canAddLeave(actor: Actor, person: Pick<Person, "id" | "active">) {
+  return person.active && actor.role !== "viewer" && actor.staff_id === person.id;
 }
 export function canReadPrivate(actor: Actor, person: Pick<Person, "id" | "team_id">) {
   return canManageStaff(actor, person.team_id) || (actor.role !== "viewer" && actor.staff_id === person.id);

@@ -1,16 +1,21 @@
 "use client";
 import Link from "next/link";
 import { AlertTriangle, CalendarDays, CalendarOff, ChevronRight, Laptop, MapPin, UsersRound } from "lucide-react";
-import { emptyFilter, type DashboardData, type RecordsData, type Workspace } from "@/lib/contracts";
+import { emptyFilter, type DashboardData, type PageName, type RecordsData, type Workspace } from "@/lib/contracts";
 import { displayDate, weekStart, addDays } from "@/lib/domain";
-import { useState } from "react";
-import { filterQuery, useResource } from "./client";
+import { use, useState, type MouseEvent } from "react";
+import { filterQuery, useFilterQuery, useResource } from "./client";
 import { Filters } from "./filters";
 import { dayCount, durationText, type LeaveActions } from "./leave";
 import { Button, CategoryBadge, Empty, ErrorMessage, Pager, StatusBadge } from "./ui";
+import { preloadCalendar } from "./calendar";
 
-export function Dashboard({ workspace, revision, actions, manageStaff }: { workspace: Workspace; revision: number; actions: LeaveActions; manageStaff?: () => void }) {
-  const result = useResource<DashboardData>("/api/tracker/dashboard", revision);
+export function Dashboard({ workspace, revision, actions, navigate, initial }: {
+  workspace: Workspace; revision: number; actions: LeaveActions;
+  navigate: (page: PageName, event?: MouseEvent<HTMLAnchorElement>) => void; initial?: Promise<DashboardData | null>;
+}) {
+  const seed = initial ? use(initial) : undefined;
+  const result = useResource<DashboardData>("/api/tracker/dashboard", revision, { initial: seed });
   const data = result?.data;
   const alerts = data?.shifts.filter(shift => shift.status !== "normal") ?? [];
   const count = new Set(alerts.map(shift => shift.team_id + shift.date)).size;
@@ -30,9 +35,11 @@ export function Dashboard({ workspace, revision, actions, manageStaff }: { works
     <div className="dashboard-tools">
       <div className="remote"><Laptop size={18} /><span><strong>{data?.remote ?? "—"}</strong> working remotely today</span></div>
       <div className="quick-actions">
-        <Button asChild><Link href="/calendar"><CalendarDays size={16} /> View Calendar</Link></Button>
-        <Button asChild><Link href="/availability"><UsersRound size={16} /> Staff Availability</Link></Button>
-        {manageStaff && <Button onClick={manageStaff}>Manage Staff</Button>}
+        <Button asChild><Link href="/calendar" prefetch={false} onPointerEnter={preloadCalendar} onFocus={preloadCalendar}
+          onClick={event => navigate("calendar", event)}><CalendarDays size={16} /> View Calendar</Link></Button>
+        <Button asChild><Link href="/availability" prefetch={false}
+          onClick={event => navigate("availability", event)}><UsersRound size={16} /> Staff Availability</Link></Button>
+        {(workspace.actor.role === "admin" || workspace.actor.role === "manager") && <Button onClick={() => navigate("staff")}>Manage Staff</Button>}
       </div>
     </div>
     <div className="dashboard-grid">
@@ -71,7 +78,7 @@ export function Dashboard({ workspace, revision, actions, manageStaff }: { works
 
 export function Records({ workspace, revision, actions, personal }: { workspace: Workspace; revision: number; actions: LeaveActions; personal: boolean }) {
   const [filter, setFilter] = useState(emptyFilter);
-  const query = filterQuery(filter);
+  const query = useFilterQuery(filter);
   const result = useResource<RecordsData>("/api/tracker/" + (personal ? "my-leave" : "records") + "?" + query, revision);
   const items = result?.data;
   const date = (value: string) => displayDate(value, workspace.settings.dateFormat);
@@ -82,7 +89,7 @@ export function Records({ workspace, revision, actions, personal }: { workspace:
     <section className="panel">
       <div className="panel-heading"><div><h2>{personal ? "Your leave history" : "All matching records"}</h2>
         <p>{items ? items.total + " records" : "Scheduled and historical absences"}</p></div>
-        {!personal && <Button asChild><a href={"/api/tracker/export?" + query}>Export CSV</a></Button>}
+        {!personal && <Button asChild><a href={"/api/tracker/export?" + filterQuery(filter)}>Export CSV</a></Button>}
       </div>
       <ErrorMessage message={result?.error ?? ""} />
       {!result && <p className="loading" role="status">Loading records…</p>}

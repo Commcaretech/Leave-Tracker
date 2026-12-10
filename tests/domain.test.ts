@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { addDays, canEditLeave, canReadPrivate, computeStaffing, csvCell, defaults, intersects, leaveDuration, nextWorkingDay, todayIn, windowFor, type Actor, type Holiday, type Person, type WindowEntry } from "../src/lib/domain";
+import { addDays, canAddLeave, canEditLeave, canReadPrivate, computeStaffing, csvCell, defaults, intersects, leaveDuration, nextWorkingDay, todayIn, windowFor, type Actor, type Holiday, type Person, type WindowEntry } from "../src/lib/domain";
 
 const date = "2026-12-07";
 const person: Person = { id: "A", team_id: "team", centre_id: "centre", active: true,
@@ -53,6 +53,13 @@ test("roles and private reasons respect ownership, team scope and read-only acce
   assert.equal(canReadPrivate({ ...actor, role: "manager", teams: ["other"] }, personB), false);
   assert.equal(canReadPrivate({ ...actor, role: "viewer" }, person), false);
   assert.equal(canEditLeave({ ...actor, role: "viewer" }, person), false);
+  for (const role of ["staff", "manager", "admin"] as const) {
+    const signedIn = { ...actor, role, teams: ["team"] };
+    assert.equal(canAddLeave(signedIn, person), true);
+    assert.equal(canAddLeave(signedIn, personB), false);
+    assert.equal(canAddLeave(signedIn, { ...person, active: false }), false);
+  }
+  assert.equal(canAddLeave({ ...actor, role: "viewer" }, person), false);
 });
 
 test("CSV quoting neutralises spreadsheet formulas and preserves delimiters", () => {

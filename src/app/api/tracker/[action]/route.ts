@@ -6,19 +6,19 @@ import { mutate } from "@/server/write";
 
 export async function GET(request: Request, context: RouteContext<"/api/tracker/[action]">) {
   try {
-    const { actor } = await requireSession(request.headers);
+    const { actor, config } = await requireSession(request.headers);
     const { action } = await context.params;
     const query = new URL(request.url).searchParams;
     const filter = parseFilter(query);
     switch (action) {
-      case "directory": return reply(await directory(actor));
-      case "dashboard": return reply(await dashboard(actor, await settings()));
+      case "directory": return reply(await directory(actor, config));
+      case "dashboard": return reply(await dashboard(actor, config));
       case "calendar":
-      case "availability": return reply(await scheduleData(actor, filter, await settings()));
-      case "detail": return reply(await leaveDetail(actor, query.get("id") ?? ""));
+      case "availability": return reply(await scheduleData(actor, filter, config));
+      case "detail": return reply(await leaveDetail(actor, query.get("id") ?? "", config));
       case "my-leave":
-      case "records": return reply(await leaveRecords(actor, filter, action === "my-leave" ? "my" : "records", await settings()));
-      case "export": return new Response("\ufeff" + await exportRecords(actor, filter, await settings()), {
+      case "records": return reply(await leaveRecords(actor, filter, action === "my-leave" ? "my" : "records", config));
+      case "export": return new Response("\ufeff" + await exportRecords(actor, filter, config), {
         headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": 'attachment; filename="leave-records.csv"', "Cache-Control": "private, no-store" },
       });
       case "staff": return reply(await staffDirectory(actor, filter, query.get("status")));
